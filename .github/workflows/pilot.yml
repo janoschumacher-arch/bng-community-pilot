@@ -60,7 +60,7 @@ jobs:
           BNG_AUDIT_HELPER_SHA256: ${{ steps.build.outputs.helper_hash }}
         run: |
           $env:BNG_TEST_PLAYWRIGHT = (Resolve-Path node_modules/playwright-core).Path
-$env:CGO_ENABLED = '0'
+          $env:CGO_ENABLED = '0'
           # Use a canonical NTFS path for path and reparse-point fixtures.
           $testTemp = Join-Path $env:SystemDrive 'bng-pilot-test-temp'
           New-Item -ItemType Directory -Path $testTemp -Force | Out-Null
