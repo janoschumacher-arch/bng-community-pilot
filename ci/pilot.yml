@@ -60,7 +60,19 @@ jobs:
           BNG_AUDIT_HELPER_SHA256: ${{ steps.build.outputs.helper_hash }}
         run: |
           $env:BNG_TEST_PLAYWRIGHT = (Resolve-Path node_modules/playwright-core).Path
-          $env:CGO_ENABLED = '0'
+$env:CGO_ENABLED = '0'
+          # Use a canonical NTFS path for path and reparse-point fixtures.
+          $testTemp = Join-Path $env:SystemDrive 'bng-pilot-test-temp'
+          New-Item -ItemType Directory -Path $testTemp -Force | Out-Null
+          $env:TEMP = $env:TMP = $env:GOTMPDIR = $testTemp
+          # Hosted Windows Server images can lack the legacy game component.
+          $directPlay = Get-WindowsOptionalFeature -Online -FeatureName DirectPlay -ErrorAction SilentlyContinue
+          if (!$directPlay -or $directPlay.State -ne 'Enabled') {
+            $env:BNG_AUDIT_HELPER_SHA256 = $null
+            Write-Warning 'DirectPlay is unavailable on this hosted image. Native process cases must also pass on the local Windows release host.'
+          } else {
+            Write-Host 'DirectPlay is enabled for native process checks.'
+          }
           Push-Location "$env:RUNNER_TEMP/pilot/source/pc-helper"
           foreach ($mod in '.', 'desktop') {
             Push-Location $mod
