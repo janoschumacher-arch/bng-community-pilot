@@ -15,7 +15,7 @@ node node_modules/playwright-core/cli.js install chromium
 $env:BNG_TEST_PLAYWRIGHT = (Resolve-Path node_modules/playwright-core).Path
 ```
 
-Make go, node, wails and zig.exe available on PATH. Set BNG_TEST_CHROME to an absolute Chromium path if using an offline installation. Start a new build in a short path outside the checkout. TEMP must also be outside that checkout. Set a fresh GOCACHE for each clean comparison.
+Make go, node, wails and zig.exe available on PATH. For browser tests set BNG_TEST_CHROME to the absolute Chromium path, for example the value returned by require('playwright-core').chromium.executablePath(). Compilation itself does not launch a browser. Start a new build in a short path outside the checkout. TEMP must also be outside that checkout. Set a fresh GOCACHE for each clean comparison.
 
 ```powershell
 $commit = git rev-parse HEAD
@@ -24,7 +24,7 @@ $out = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
 ./Release-Windows.ps1 -Zig zig.exe -Commit $commit -Destination $out
 ```
 
-Release-Windows.ps1 checks the requested commit, exports it with git archive and runs Build-Windows.ps1 there. Each build compiles pc-helper/native/pregame/main.c for x86 Windows via build-zig.ps1 with isolated caches. The script checks the PE architecture, protections, timestamp and copied digest. Chromium renders the bundled SVG icon. Wails builds the x64 application with embedded helper, trimmed source paths, an empty build ID and Go downloads disabled. The ZIP uses fixed entry order and timestamps. Do not ship the work directory, compiler caches or a prebuilt helper.
+Release-Windows.ps1 checks the requested commit, exports it with git archive and runs Build-Windows.ps1 there. Each build compiles pc-helper/native/pregame/main.c for x86 Windows via build-zig.ps1 with isolated caches. The script checks the PE architecture, protections, timestamp and copied digest. The reviewed PNG rasterization of the project's SVG icon is versioned and hash-checked, so host graphics rendering cannot change the executable. Wails builds the x64 application with embedded helper, trimmed source paths, an empty build ID and Go downloads disabled. The ZIP uses fixed entry order and timestamps. Do not ship the work directory, compiler caches or a prebuilt helper.
 
 The current build is unsigned. If signing is introduced, sign before hashing and packaging, then repeat verification and attestation. Compare two clean builds at the helper, EXE and ZIP levels. Record tool, OS and archive differences if digests diverge.
 
