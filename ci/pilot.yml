@@ -36,9 +36,8 @@ jobs:
           Push-Location pc-helper/desktop
           go mod download
           if ($LASTEXITCODE) { exit 1 }
-          go mod verify
-          if ($LASTEXITCODE) { exit 1 }
           Pop-Location
+          ./scripts/verify-modules.ps1
           npm.cmd install --no-save --package-lock=false --ignore-scripts playwright-core@1.65.0
           if ($LASTEXITCODE) { exit 1 }
           node node_modules/playwright-core/cli.js install chromium

@@ -8,8 +8,8 @@ Prepare a clean checkout and fetch tools from trusted sources. From the source r
 go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.0
 Push-Location pc-helper/desktop
 go mod download
-go mod verify
 Pop-Location
+./scripts/verify-modules.ps1
 npm.cmd install --no-save --package-lock=false --ignore-scripts playwright-core@1.65.0
 node node_modules/playwright-core/cli.js install chromium
 $env:BNG_TEST_PLAYWRIGHT = (Resolve-Path node_modules/playwright-core).Path
