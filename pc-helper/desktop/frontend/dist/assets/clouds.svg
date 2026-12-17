@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- BnG-Pilot · eigener Zeichensatz: Wolkenkachel fuer das Kopfband, nahtlos kachelbar. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 230">
+  <g fill="#B9D5F2">
+  <circle cx="540" cy="155" r="40"/>
+  <circle cx="592" cy="139" r="56"/>
+  <circle cx="656" cy="133" r="62"/>
+  <circle cx="722" cy="147" r="48"/>
+  <circle cx="768" cy="165" r="30"/>
+  <rect x="540" y="179" width="228" height="16"/></g>
+  <g fill="#FFFFFF">
+  <circle cx="540" cy="148" r="40"/>
+  <circle cx="592" cy="132" r="56"/>
+  <circle cx="656" cy="126" r="62"/>
+  <circle cx="722" cy="140" r="48"/>
+  <circle cx="768" cy="158" r="30"/>
+  <rect x="540" y="172" width="228" height="16"/></g>
+  <g fill="#B9D5F2">
+  <circle cx="-860" cy="155" r="40"/>
+  <circle cx="-808" cy="139" r="56"/>
+  <circle cx="-744" cy="133" r="62"/>
+  <circle cx="-678" cy="147" r="48"/>
+  <circle cx="-632" cy="165" r="30"/>
+  <rect x="-860" y="179" width="228" height="16"/></g>
+  <g fill="#FFFFFF">
+  <circle cx="-860" cy="148" r="40"/>
+  <circle cx="-808" cy="132" r="56"/>
+  <circle cx="-744" cy="126" r="62"/>
+  <circle cx="-678" cy="140" r="48"/>
+  <circle cx="-632" cy="158" r="30"/>
+  <rect x="-860" y="172" width="228" height="16"/></g>
+  <g fill="#B9D5F2">
+  <circle cx="1940" cy="155" r="40"/>
+  <circle cx="1992" cy="139" r="56"/>
+  <circle cx="2056" cy="133" r="62"/>
+  <circle cx="2122" cy="147" r="48"/>
+  <circle cx="2168" cy="165" r="30"/>
+  <rect x="1940" y="179" width="228" height="16"/></g>
+  <g fill="#FFFFFF">
+  <circle cx="1940" cy="148" r="40"/>
+  <circle cx="1992" cy="132" r="56"/>
+  <circle cx="2056" cy="126" r="62"/>
+  <circle cx="2122" cy="140" r="48"/>
+  <circle cx="2168" cy="158" r="30"/>
+  <rect x="1940" y="172" width="228" height="16"/></g>
+  <g fill="#B9D5F2">
+  <circle cx="910" cy="185" r="26"/>
+  <circle cx="950" cy="173" r="38"/>
+  <circle cx="998" cy="177" r="34"/>
+  <circle cx="1030" cy="187" r="24"/>
+  <rect x="910" y="195" width="120" height="16"/></g>
+  <g fill="#FFFFFF">
+  <circle cx="910" cy="178" r="26"/>
+  <circle cx="950" cy="166" r="38"/>
+  <circle cx="998" cy="170" r="34"/>
+  <circle cx="1030" cy="180" r="24"/>
+  <rect x="910" y="188" width="120" height="16"/></g>
+  <g fill="#B9D5F2">
+  <circle cx="-490" cy="185" r="26"/>
+  <circle cx="-450" cy="173" r="38"/>
+  <circle cx="-402" cy="177" r="34"/>
+  <circle cx="-370" cy="187" r="24"/>
+  <rect x="-490" y="195" width="120" height="16"/></g>
+  <g fill="#FFFFFF">
+  <circle cx="-490" cy="178" r="26"/>
+  <circle cx="-450" cy="166" r="38"/>
+  <circle cx="-402" cy="170" r="34"/>
+  <circle cx="-370" cy="180" r="24"/>
+  <rect x="-490" y="188" width="120" height="16"/></g>
+  <g fill="#B9D5F2">
+  <circle cx="2310" cy="185" r="26"/>
+  <circle cx="2350" cy="173" r="38"/>
+  <circle cx="2398" cy="177" r="34"/>
+  <circle cx="2430" cy="187" r="24"/>
+  <rect x="2310" y="195" width="120" height="16"/></g>
+  <g fill="#FFFFFF">
+  <circle cx="2310" cy="178" r="26"/>
+  <circle cx="2350" cy="166" r="38"/>
+  <circle cx="2398" cy="170" r="34"/>
+  <circle cx="2430" cy="180" r="24"/>
+  <rect x="2310" y="188" width="120" height="16"/></g>
+  <g fill="#B9D5F2">
+  <circle cx="1104" cy="155" r="42"/>
+  <circle cx="1164" cy="137" r="60"/>
+  <circle cx="1236" cy="141" r="56"/>
+  <circle cx="1296" cy="161" r="36"/>
+  <circle cx="1330" cy="173" r="24"/>
+  <rect x="1104" y="181" width="226" height="16"/></g>
+  <g fill="#FFFFFF">
+  <circle cx="1104" cy="148" r="42"/>
+  <circle cx="1164" cy="130" r="60"/>
+  <circle cx="1236" cy="134" r="56"/>
+  <circle cx="1296" cy="154" r="36"/>
+  <circle cx="1330" cy="166" r="24"/>
+  <rect x="1104" y="174" width="226" height="16"/></g>
+  <g fill="#B9D5F2">
+  <circle cx="-296" cy="155" r="42"/>
+  <circle cx="-236" cy="137" r="60"/>
+  <circle cx="-164" cy="141" r="56"/>
+  <circle cx="-104" cy="161" r="36"/>
+  <circle cx="-70" cy="173" r="24"/>
+  <rect x="-296" y="181" width="226" height="16"/></g>
+  <g fill="#FFFFFF">
+  <circle cx="-296" cy="148" r="42"/>
+  <circle cx="-236" cy="130" r="60"/>
+  <circle cx="-164" cy="134" r="56"/>
+  <circle cx="-104" cy="154" r="36"/>
+  <circle cx="-70" cy="166" r="24"/>
+  <rect x="-296" y="174" width="226" height="16"/></g>
+  <g fill="#B9D5F2">
+  <circle cx="2504" cy="155" r="42"/>
+  <circle cx="2564" cy="137" r="60"/>
+  <circle cx="2636" cy="141" r="56"/>
+  <circle cx="2696" cy="161" r="36"/>
+  <circle cx="2730" cy="173" r="24"/>
+  <rect x="2504" y="181" width="226" height="16"/></g>
+  <g fill="#FFFFFF">
+  <circle cx="2504" cy="148" r="42"/>
+  <circle cx="2564" cy="130" r="60"/>
+  <circle cx="2636" cy="134" r="56"/>
+  <circle cx="2696" cy="154" r="36"/>
+  <circle cx="2730" cy="166" r="24"/>
+  <rect x="2504" y="174" width="226" height="16"/></g>
+</svg>

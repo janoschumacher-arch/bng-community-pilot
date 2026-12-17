@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- BnG-Pilot · Schriftsymbol: eigene Handgranate auf Kreideschein. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <circle cx="32" cy="32" r="29" fill="#F6E9C8" stroke="#241509" stroke-width="4"/>
+  <g transform="translate(10.4 11.2) scale(.68)">
+    <path d="M39 9c11 0 15 6 14.4 17.5L48 29.6C48.3 19 45 16 40 16Z" fill="#C9CFD3" stroke="#241509" stroke-width="4.4" stroke-linejoin="round"/>
+    <path d="M20.5 11.5H27" stroke="#241509" stroke-width="6.6" stroke-linecap="round"/>
+    <path d="M20.5 11.5H27" stroke="#E8B04B" stroke-width="3" stroke-linecap="round"/>
+    <circle cx="14.6" cy="10.6" r="5.4" fill="none" stroke="#241509" stroke-width="10"/>
+    <circle cx="14.6" cy="10.6" r="5.4" fill="none" stroke="#E8B04B" stroke-width="5.4"/>
+    <circle cx="32" cy="5.6" r="3.6" fill="#E8B04B" stroke="#241509" stroke-width="3.6"/>
+    <rect x="24" y="6.6" width="16" height="8.4" rx="2.6" fill="#C9CFD3" stroke="#241509" stroke-width="4"/>
+    <rect x="26.2" y="13" width="11.6" height="7.6" fill="#A0A6AB" stroke="#241509" stroke-width="4"/>
+    <ellipse cx="32" cy="39.6" rx="17" ry="19" fill="#5F7A34" stroke="#241509" stroke-width="4.4"/>
+    <ellipse cx="25" cy="31" rx="5" ry="7.2" fill="#8DA85C" transform="rotate(-22 25 31)"/>
+    <g fill="none" stroke="#3E5222" stroke-width="3.2" stroke-linecap="round">
+      <path d="M32 21.4v36.4"/><path d="M15.6 39.6Q32 44 48.4 39.6"/>
+      <path d="M24 22.6q-2.4 17 0 34"/><path d="M40 22.6q2.4 17 0 34"/>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,104 @@
+name: Pilot build and checks
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.1'
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: '0.13.0'
+      - name: Prepare pinned tools and dependencies
+        shell: pwsh
+        run: |
+          go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.0
+          if ($LASTEXITCODE) { exit 1 }
+          Push-Location pc-helper/desktop
+          go mod download
+          if ($LASTEXITCODE) { exit 1 }
+          go mod verify
+          if ($LASTEXITCODE) { exit 1 }
+          Pop-Location
+          npm.cmd install --no-save --package-lock=false --ignore-scripts playwright-core@1.65.0
+          if ($LASTEXITCODE) { exit 1 }
+          node node_modules/playwright-core/cli.js install chromium
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Build the source snapshot
+        id: build
+        shell: pwsh
+        run: |
+          $env:BNG_TEST_PLAYWRIGHT = (Resolve-Path node_modules/playwright-core).Path
+          $result = ./Release-Windows.ps1 -Zig zig.exe -Commit $env:GITHUB_SHA -Destination "$env:RUNNER_TEMP/pilot"
+          if (!$result.SHA256) { throw 'No release output' }
+          $result | ConvertTo-Json | Set-Content "$env:RUNNER_TEMP/pilot/build.json"
+          "zip=$($result.ZIP)" >> $env:GITHUB_OUTPUT
+          "exe=$env:RUNNER_TEMP/pilot/package/BnG-Community-Pilot-0.2.46-P2.exe" >> $env:GITHUB_OUTPUT
+          "helper=$env:RUNNER_TEMP/pilot/source/pc-helper/internal/dptransport/helper/bng-pregame.exe" >> $env:GITHUB_OUTPUT
+          "helper_hash=$($result.HelperSHA256)" >> $env:GITHUB_OUTPUT
+      - name: Run local Windows checks
+        shell: pwsh
+        env:
+          BNG_AUDIT_HELPER_SHA256: ${{ steps.build.outputs.helper_hash }}
+        run: |
+          $env:BNG_TEST_PLAYWRIGHT = (Resolve-Path node_modules/playwright-core).Path
+          $env:CGO_ENABLED = '0'
+          Push-Location "$env:RUNNER_TEMP/pilot/source/pc-helper"
+          foreach ($mod in '.', 'desktop') {
+            Push-Location $mod
+            go test -count=1 -mod=readonly ./...
+            if ($LASTEXITCODE) { exit 1 }
+            go vet -mod=readonly ./...
+            if ($LASTEXITCODE) { exit 1 }
+            Pop-Location
+          }
+          Set-Location desktop/frontend
+          node --test --test-concurrency=1 "tests/*.test.cjs"
+          if ($LASTEXITCODE) { exit 1 }
+          Pop-Location
+      - name: Record package and executable hashes
+        shell: pwsh
+        run: |
+          $root = "$env:RUNNER_TEMP/pilot"
+          $meta = Get-Content "$root/build.json" -Raw | ConvertFrom-Json
+          "$($meta.SHA256)  $(Split-Path -Leaf $meta.ZIP)" | Set-Content "$root/SHA256SUMS.txt" -Encoding utf8NoBOM
+          "$($meta.ExeSHA256.ToLowerInvariant())  BnG-Community-Pilot-0.2.46-P2.exe" | Add-Content "$root/SHA256SUMS.txt" -Encoding utf8NoBOM
+          "$($meta.HelperSHA256.ToLowerInvariant())  bng-pregame.exe" | Add-Content "$root/SHA256SUMS.txt" -Encoding utf8NoBOM
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        if: github.event_name != 'pull_request'
+        with:
+          subject-path: |
+            ${{ steps.build.outputs.zip }}
+            ${{ steps.build.outputs.zip }}.sha256
+            ${{ steps.build.outputs.exe }}
+            ${{ steps.build.outputs.helper }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.event_name != 'pull_request'
+        with:
+          name: windows-pilot
+          path: |
+            ${{ runner.temp }}/pilot/*.zip
+            ${{ runner.temp }}/pilot/*.sha256
+            ${{ runner.temp }}/pilot/SHA256SUMS.txt
+            ${{ runner.temp }}/pilot/build.json
+          if-no-files-found: error
+          retention-days: 30

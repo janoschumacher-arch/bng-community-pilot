@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- BnG-Pilot · eigener Zeichensatz, einfacher Cartoon-Stil: Wurm-Maskottchen.
+     Pinker Wurm, lehnt ueber eine Papierkante (unteres Viertel wird vom Kopfband verdeckt). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 180">
+  <!-- Koerper mit Kopf als eine Silhouette -->
+  <path d="M126 28C147 28 163 44 163 64C163 74 159 83 152 90C146 112 124 120 114 142C108 154 106 166 106 180L52 180C52 150 60 124 78 106C88 96 94 88 96 78C92 62 96 44 110 34C114 30 120 28 126 28Z"
+        fill="#E8788A" stroke="#241509" stroke-width="5" stroke-linejoin="round"/>
+  <!-- heller Bauchstreifen -->
+  <path d="M62 180C62 152 70 128 88 108C94 101 98 96 99 92C104 100 100 109 95 117C84 132 78 154 78 180Z" fill="#F7B3BF"/>
+  <!-- Ringel -->
+  <g fill="none" stroke="#C9586F" stroke-width="3.6" stroke-linecap="round">
+    <path d="M57 153Q80 145 103 154"/>
+    <path d="M68 125Q88 117 112 126"/>
+    <path d="M86 104Q100 96 118 101"/>
+  </g>
+  <!-- Wangen -->
+  <ellipse cx="104" cy="84" rx="8" ry="5" fill="#F4A0AF"/>
+  <ellipse cx="154" cy="82" rx="7" ry="4.6" fill="#F4A0AF"/>
+  <!-- Augen -->
+  <ellipse cx="116" cy="58" rx="12" ry="16" fill="#FFFFFF" stroke="#241509" stroke-width="3.6"/>
+  <ellipse cx="146" cy="56" rx="13" ry="17" fill="#FFFFFF" stroke="#241509" stroke-width="3.6"/>
+  <ellipse cx="119" cy="63" rx="4.6" ry="6" fill="#241509"/>
+  <ellipse cx="143" cy="61" rx="5" ry="6.6" fill="#241509"/>
+  <circle cx="117.6" cy="59.6" r="1.5" fill="#FFFFFF"/>
+  <circle cx="141.4" cy="57.4" r="1.6" fill="#FFFFFF"/>
+  <!-- Brauen -->
+  <g fill="none" stroke="#241509" stroke-width="5" stroke-linecap="round">
+    <path d="M100 40Q112 33 127 38"/>
+    <path d="M137 36Q151 29 164 40"/>
+  </g>
+  <!-- Grinsen -->
+  <path d="M110 84Q134 103 160 80" fill="none" stroke="#241509" stroke-width="4.6" stroke-linecap="round"/>
+  <path d="M160 80q5-2 6-7" fill="none" stroke="#241509" stroke-width="4.6" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,26 @@
+name: Bug report
+description: Report a problem with the Windows community pilot
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For vulnerabilities use the private security reporting form.
+        Keep access codes, tokens, profiles and game files out of public reports.
+  - type: input
+    id: version
+    attributes:
+      label: Version and build
+      placeholder: Pilot 0.2.46 P2
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps and observed behaviour
+      description: Describe what you did and what you expected. Use invented player details.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Windows version and interface language

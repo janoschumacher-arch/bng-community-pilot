@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- BnG-Pilot · eigener Zeichensatz: Kaeseland als Trenner zwischen Himmel und Hoehle.
+     Kachel 600x96, nahtlos. Der obere Bereich ist transparent; dort scheint der Himmel durch. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 96">
+  <!-- helle Oberflaeche -->
+  <path d="M0 58C30 58 50 34 90 34C130 34 150 66 190 66C230 66 250 26 300 26C345 26 365 62 405 62C445 62 465 40 505 40C545 40 570 58 600 58V96H0Z" fill="#F2A50C"/>
+  <!-- dunklere Rinde -->
+  <path d="M0 67C30 67 50 43 90 43C130 43 150 75 190 75C230 75 250 35 300 35C345 35 365 71 405 71C445 71 465 49 505 49C545 49 570 67 600 67V96H0Z" fill="#D0820A"/>
+  <!-- Kaeseloecher -->
+  <g fill="#2E1A06" stroke="#190C02" stroke-width="2">
+    <ellipse cx="40" cy="81" rx="5" ry="3.4"/>
+    <ellipse cx="72" cy="55" rx="7" ry="4.4"/>
+    <ellipse cx="135" cy="63" rx="5" ry="3.4"/>
+    <ellipse cx="172" cy="86" rx="4.5" ry="3"/>
+    <ellipse cx="222" cy="85" rx="9" ry="4.8"/>
+    <ellipse cx="292" cy="51" rx="6" ry="4"/>
+    <ellipse cx="352" cy="68" rx="7" ry="4.4"/>
+    <ellipse cx="452" cy="83" rx="8" ry="4.8"/>
+    <ellipse cx="530" cy="65" rx="5" ry="3.6"/>
+    <ellipse cx="576" cy="82" rx="6" ry="4"/>
+  </g>
+  <!-- Tintenkontur -->
+  <path d="M-2 58L0 58C30 58 50 34 90 34C130 34 150 66 190 66C230 66 250 26 300 26C345 26 365 62 405 62C445 62 465 40 505 40C545 40 570 58 600 58L602 58"
+        fill="none" stroke="#241509" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

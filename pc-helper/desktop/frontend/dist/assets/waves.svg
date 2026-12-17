@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- BnG-Pilot · eigener Zeichensatz: Wellenwasser im Fussbereich.
+     Kachel 240x130, nahtlos. Oberer Bereich transparent (Hoehle scheint durch). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 130">
+  <path d="M0 17Q15 1 30 17T60 17T90 17T120 17T150 17T180 17T210 17T240 17V70H0Z" fill="#A878CF"/>
+  <path d="M0 46Q15 62 30 46T60 46T90 46T120 46T150 46T180 46T210 46T240 46V76H0Z" fill="#583081"/>
+  <path d="M0 58Q15 74 30 58T60 58T90 58T120 58T150 58T180 58T210 58T240 58V100H0Z" fill="#7A4AAA"/>
+  <path d="M0 84Q15 70 30 84T60 84T90 84T120 84T150 84T180 84T210 84T240 84V96H0Z" fill="#5B3386"/>
+  <path d="M0 90H240V130H0Z" fill="#6C3F98"/>
+</svg>

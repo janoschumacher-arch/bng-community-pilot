@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- BnG-Pilot · eigener Zeichensatz: Höhlenwand mit feinen, dezenten Flecken. Kachel 360x360, nahtlos. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 360">
+<g fill="#1C0F03" opacity="0.3">
+<ellipse cx="127.1" cy="75.3" rx="18.8" ry="6.7" transform="rotate(96 127.1 75.3)"/>
+<ellipse cx="139.7" cy="47.4" rx="16.6" ry="6.3" transform="rotate(78 139.7 47.4)"/>
+<ellipse cx="51.0" cy="57.2" rx="15.4" ry="13.4" transform="rotate(22 51.0 57.2)"/>
+<ellipse cx="97.0" cy="218.2" rx="23.2" ry="11.2" transform="rotate(71 97.0 218.2)"/>
+<ellipse cx="322.9" cy="44.0" rx="21.9" ry="8.6" transform="rotate(26 322.9 44.0)"/>
+<ellipse cx="65.3" cy="122.5" rx="21.2" ry="7.6" transform="rotate(105 65.3 122.5)"/>
+<ellipse cx="221.7" cy="141.7" rx="17.2" ry="6.6" transform="rotate(11 221.7 141.7)"/>
+<ellipse cx="91.8" cy="234.1" rx="15.4" ry="8.8" transform="rotate(105 91.8 234.1)"/>
+<ellipse cx="166.0" cy="119.9" rx="20.9" ry="12.3" transform="rotate(44 166.0 119.9)"/>
+<ellipse cx="202.3" cy="187.6" rx="22.1" ry="12.6" transform="rotate(52 202.3 187.6)"/>
+<ellipse cx="324.1" cy="65.4" rx="15.3" ry="12.8" transform="rotate(27 324.1 65.4)"/>
+<ellipse cx="176.7" cy="41.8" rx="19.0" ry="12.9" transform="rotate(103 176.7 41.8)"/>
+<ellipse cx="292.6" cy="124.1" rx="19.4" ry="11.3" transform="rotate(104 292.6 124.1)"/>
+<ellipse cx="166.9" cy="282.0" rx="23.2" ry="10.3" transform="rotate(120 166.9 282.0)"/>
+<ellipse cx="48.2" cy="240.4" rx="18.7" ry="14.9" transform="rotate(148 48.2 240.4)"/>
+<ellipse cx="115.4" cy="145.7" rx="19.0" ry="6.2" transform="rotate(83 115.4 145.7)"/>
+</g>
+<g fill="#4A2B0B" opacity="0.34">
+<ellipse cx="80.4" cy="65.1" rx="9.9" ry="12.9" transform="rotate(23 80.4 65.1)"/>
+<ellipse cx="104.3" cy="147.3" rx="22.1" ry="6.7" transform="rotate(81 104.3 147.3)"/>
+<ellipse cx="194.8" cy="295.0" rx="21.3" ry="13.8" transform="rotate(50 194.8 295.0)"/>
+<ellipse cx="154.6" cy="137.6" rx="22.3" ry="14.6" transform="rotate(27 154.6 137.6)"/>
+<ellipse cx="82.9" cy="99.6" rx="12.5" ry="10.4" transform="rotate(106 82.9 99.6)"/>
+<ellipse cx="108.8" cy="31.2" rx="15.3" ry="9.3" transform="rotate(102 108.8 31.2)"/>
+<ellipse cx="315.9" cy="237.1" rx="16.7" ry="11.6" transform="rotate(122 315.9 237.1)"/>
+<ellipse cx="46.2" cy="299.9" rx="20.7" ry="13.9" transform="rotate(144 46.2 299.9)"/>
+<ellipse cx="147.7" cy="149.7" rx="10.6" ry="11.7" transform="rotate(11 147.7 149.7)"/>
+<ellipse cx="50.2" cy="92.6" rx="11.4" ry="9.1" transform="rotate(9 50.2 92.6)"/>
+<ellipse cx="30.1" cy="75.4" rx="10.5" ry="9.3" transform="rotate(5 30.1 75.4)"/>
+<ellipse cx="292.3" cy="214.2" rx="11.2" ry="8.3" transform="rotate(63 292.3 214.2)"/>
+<ellipse cx="139.2" cy="66.9" rx="21.7" ry="14.9" transform="rotate(84 139.2 66.9)"/>
+<ellipse cx="175.2" cy="55.8" rx="10.5" ry="9.1" transform="rotate(48 175.2 55.8)"/>
+</g>
+<g fill="#C98F4B" opacity=".14">
+<circle cx="293.1" cy="63.5" r="0.8"/>
+<circle cx="335.1" cy="189.7" r="0.9"/>
+<circle cx="194.9" cy="17.3" r="1.1"/>
+<circle cx="344.6" cy="305.0" r="1.2"/>
+<circle cx="97.8" cy="134.1" r="0.9"/>
+<circle cx="273.5" cy="191.2" r="1.3"/>
+<circle cx="121.4" cy="84.7" r="1.3"/>
+<circle cx="346.8" cy="301.3" r="1.3"/>
+<circle cx="289.5" cy="262.5" r="0.9"/>
+<circle cx="186.1" cy="130.3" r="0.8"/>
+<circle cx="17.6" cy="104.1" r="1.0"/>
+<circle cx="246.2" cy="337.0" r="1.1"/>
+<circle cx="330.3" cy="347.9" r="1.4"/>
+<circle cx="133.4" cy="83.8" r="0.9"/>
+<circle cx="75.7" cy="78.3" r="1.2"/>
+<circle cx="317.7" cy="297.1" r="1.1"/>
+<circle cx="232.6" cy="283.1" r="0.9"/>
+<circle cx="235.2" cy="321.0" r="1.3"/>
+<circle cx="266.0" cy="172.4" r="0.9"/>
+<circle cx="279.5" cy="122.4" r="1.3"/>
+<circle cx="342.3" cy="144.2" r="1.0"/>
+<circle cx="333.7" cy="257.3" r="0.9"/>
+<circle cx="51.7" cy="60.0" r="1.3"/>
+<circle cx="285.4" cy="58.3" r="1.3"/>
+<circle cx="345.2" cy="234.1" r="1.0"/>
+<circle cx="196.7" cy="53.1" r="0.8"/>
+</g>
+</svg>

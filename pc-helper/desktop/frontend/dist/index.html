@@ -1,0 +1,489 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>BnG Community · Pilot 0.2.46 · P2</title>
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="pilot.css">
+  <link rel="stylesheet" href="series.css">
+  <link rel="stylesheet" href="desktop.css">
+  <link rel="stylesheet" href="network.css">
+  <link rel="stylesheet" href="library.css">
+  <link rel="stylesheet" href="community.css">
+  <script src="messages.js" defer></script>
+  <script src="locale.js" defer></script>
+  <script src="state.js" defer></script>
+  <script src="view.js" defer></script>
+  <script src="series.js" defer></script>
+  <script src="room-tools.js" defer></script>
+  <script src="network.js" defer></script>
+  <script src="library.js" defer></script>
+  <script src="community.js" defer></script>
+  <script src="pilot-info.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Zum Inhalt</a>
+  <header class="masthead">
+    <div class="wrap masthead__inner desktop-masthead">
+      <div class="brand" aria-label="Worms 2 · BnG Community">
+        <img class="brand__worm" src="assets/worm-mascot.svg" alt="">
+        <span class="brand__paper">Worms 2</span>
+        <span class="brand__sub">Community · Pilot</span>
+      </div>
+      <nav class="nav masthead__side" aria-label="Bereiche">
+        <button class="nav__link" data-view="network" aria-current="page">Netzwerk</button>
+        <button class="nav__link" data-view="matches">Begegnungen</button>
+        <button class="nav__link" data-view="library">Teams &amp; Karten</button>
+        <button class="nav__link" data-view="community">Community</button>
+        <button class="nav__link" data-view="account">Konto</button>
+        <button class="nav__link" data-view="settings">Einstellungen</button>
+      </nav>
+    </div>
+  </header>
+  <div class="terrain" aria-hidden="true"></div>
+
+  <section class="statusbar" aria-label="Portalstatus">
+    <div class="wrap statusbar__inner">
+      <div class="statusbar__line">
+        <span class="statusbar__label" id="portal-mode">Portal</span>
+        <span id="portal-inline" dir="ltr"></span>
+        <span id="portal-state" class="badge badge--stale" role="status" hidden></span>
+        <span id="auth-badge" class="badge badge--stale">Wird geladen …</span>
+        <span id="player-inline" class="statusbar__item"></span>
+      </div>
+      <div class="statusbar__meta">
+        <span id="net-badge" class="badge badge--stale">Lobby offline</span>
+        <span id="net-info"></span>
+        <button class="net-link" type="button" id="net-resume" aria-controls="network" hidden></button>
+      </div>
+      <label class="desktop-language">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4.5" ry="10"/><path d="M2 12h20"/></svg>
+        <select id="desktop-language" aria-label="Sprache" title="Sprache wechseln"></select>
+      </label>
+    </div>
+  </section>
+
+  <main id="main" class="wrap">
+    <aside class="notice session-notice" id="portal-notice" aria-labelledby="portal-message" hidden>
+      <strong id="portal-message" role="alert"></strong>
+      <button class="btn btn--secondary" type="button" id="portal-retry">Verbindung erneut prüfen</button>
+    </aside>
+    <aside class="notice session-notice" id="session-notice" aria-label="Portal-Anmeldung" hidden>
+      <div role="status">
+        <strong id="session-title"></strong>
+        <span id="session-detail"></span>
+      </div>
+      <button class="btn" type="button" id="session-action"></button>
+      <button class="btn btn--secondary" type="button" id="session-register">Neu registrieren</button>
+      <button class="net-link" type="button" id="session-hide">Ausblenden</button>
+    </aside>
+    <section id="network" data-page="network" aria-label="Netzwerkmenü">
+      <div class="notice notice--error" id="net-error" role="alert" hidden></div>
+      <div id="net-welcome" class="net-welcome">
+        <section class="pane">
+          <div class="pane__head"><h2 class="tape" id="community-heading">Lobby</h2><button type="button" class="net-link" id="net-compare" aria-haspopup="dialog">Server vergleichen</button></div>
+          <dialog class="pane" id="net-activity" aria-labelledby="net-activity-title" aria-describedby="net-activity-help">
+            <div class="pane__head"><h2 class="tape" id="net-activity-title">Wer spielt gerade?</h2></div>
+            <p class="net-hint" id="net-activity-help">Der Portal-Watchdog beobachtet einzelne Räume. Weitere Räume findest du in der Lobby.</p>
+            <p role="status" id="net-activity-note"></p>
+            <div id="net-observations"></div>
+            <div class="net-line">
+              <button type="button" class="net-link" id="net-refresh-activity">Aktualisieren</button>
+              <button type="button" class="btn btn--secondary" id="net-close-activity" autofocus>Schließen</button>
+            </div>
+          </dialog>
+          <form id="net-connect" class="form" hidden>
+            <div class="field"><label for="net-name">Dein Spielername</label><input id="net-name" required maxlength="19" autocomplete="off" spellcheck="false" placeholder="Name in der Lobby"></div>
+            <div class="net-connection">
+              <div class="field"><label for="net-server">Lobbyserver</label><select id="net-server"><option value="FRAG_NET">Frag-Net</option><option value="NETWORKS_333">333networks</option></select></div>
+              <div class="field"><label for="net-nation">Flagge</label><select id="net-nation"></select></div>
+            </div>
+            <div class="field" id="net-recent-field" hidden>
+              <label for="net-recent">Einstieg</label>
+              <select id="net-recent"></select>
+              <button type="button" id="net-forget" class="net-link" hidden>Favorit entfernen</button>
+              <span id="net-forgotten" role="status"></span>
+            </div>
+            <p id="net-retry" class="net-pause" role="timer" aria-live="off" hidden></p>
+            <button class="btn btn--big" type="submit" id="net-enter" aria-describedby="net-retry community-help"><span class="ic ic-arrow"></span>Zur Lobby</button>
+          </form>
+          <p class="net-hint" id="community-help">Für freie Partien brauchst du kein Portalkonto.</p>
+        </section>
+        <section class="pane net-next">
+          <div class="pane__head"><h2 class="tape">Dein nächstes Duell</h2></div>
+          <div class="net-versus"><img src="assets/worm-blue.svg" alt=""><strong>VS</strong><img src="assets/worm-red.svg" alt=""></div>
+          <div id="net-next"></div>
+          <div class="net-line"><button class="btn" id="net-matches">Begegnungen</button><button class="btn btn--secondary" id="net-account">Anmelden</button></div>
+          <div class="net-classic"><button class="net-link" id="net-install">Spielordner einrichten</button></div>
+        </section>
+      </div>
+      <div id="net-board" class="net-board" hidden>
+        <section class="pane net-rooms">
+          <div class="pane__head"><h2 class="tape">Räume</h2><button class="net-filter-toggle" id="net-rooms-toggle" aria-controls="net-rooms-filter" aria-expanded="false" aria-label="Räume durchsuchen, filtern und sortieren"></button><button class="btn btn--secondary" id="net-reload" aria-label="Lobby aktualisieren"><span class="ic ic-refresh"></span></button></div>
+          <fieldset class="net-filter" id="net-rooms-filter" aria-label="Räume" hidden></fieldset>
+          <div class="net-list" id="net-rooms"></div>
+          <aside class="net-line" id="net-room-suggestion" hidden>
+            <button type="button" class="btn btn--secondary" id="net-suggest-room"></button>
+            <button type="button" class="net-link" id="net-skip-room">Nicht jetzt</button>
+          </aside>
+          <form id="net-create" class="net-line"><input id="net-room-name" placeholder="Neuer Raum" aria-label="Neuer Raum" maxlength="19" required autocomplete="off"><button class="btn" aria-label="Raum erstellen">+</button></form>
+          <div class="net-line"><button class="net-link" id="net-leave">Raum verlassen</button><button class="net-link" id="net-star">☆ Merken</button></div>
+          <div class="pane__head"><h2 class="tape">Spieler</h2><button class="net-filter-toggle" id="net-players-toggle" aria-controls="net-players-filter" aria-expanded="false" aria-label="Spieler durchsuchen, filtern und sortieren"></button><span class="badge" id="net-count"></span></div>
+          <fieldset class="net-filter" id="net-players-filter" aria-label="Spieler" hidden></fieldset>
+          <div id="net-players" class="net-list"></div>
+          <div id="net-person" hidden><strong id="net-person-name"></strong><div class="net-line"><button id="net-profile" class="net-link">Profil</button><button id="net-private" class="net-link">Privat schreiben</button><button id="net-challenge" class="net-link">Herausfordern</button><button id="net-duel" type="button" class="net-link" aria-haspopup="dialog" hidden>Freies Duell</button></div>
+            <div class="net-line" id="net-room-actions" hidden>
+              <button class="net-link" id="net-room-mute" aria-pressed="false" title="Blendet Zeilen dieses Namens bis zum Raumwechsel aus. Privat- und Partiechat bleiben sichtbar.">Im Raum stummschalten</button>
+              <button class="net-link" id="net-room-watch" aria-pressed="false" title="Ein Hinweis, wenn dieser Name im Raum wieder auftaucht.">Rückkehr melden</button>
+            </div>
+          </div>
+          <dialog class="pane" id="net-duel-dialog" aria-labelledby="net-duel-question" aria-describedby="net-duel-place net-duel-mode net-duel-help net-duel-access">
+            <div class="net-duel-preview">
+              <div class="net-versus" aria-hidden="true">
+                <img src="assets/worm-green.svg" alt=""><strong>VS</strong><img src="assets/worm-pink.svg" alt="">
+              </div>
+              <h3 class="subhead" id="net-duel-question"></h3>
+              <p class="net-hint" id="net-duel-place"></p>
+              <strong id="net-duel-mode">1 gegen 1 · Ein Team pro Seite · Ungewertet</strong>
+              <p id="net-duel-help">Das Angebot ist im Raum öffentlich sichtbar. Du sendest keine Nachricht.</p>
+              <div class="field">
+                <label for="net-duel-password">Duellpasswort (optional)</label>
+                <input id="net-duel-password" type="password" autocomplete="off" maxlength="16" aria-describedby="net-duel-access" placeholder="Ohne Passwort spielen">
+                <small id="net-duel-access">Nur ein Passwort schützt den Zugang.</small>
+              </div>
+              <p id="net-duel-stale" role="alert"></p>
+              <div class="net-line" id="net-duel-actions">
+                <button type="button" class="btn btn--secondary" id="net-duel-cancel" autofocus>Abbrechen</button>
+              </div>
+            </div>
+          </dialog>
+          <p id="net-auto-retry" class="net-pause" role="timer" aria-live="off" hidden></p>
+          <button class="btn btn--secondary" id="net-disconnect">Server verlassen</button>
+        </section>
+        <section class="pane net-games">
+          <div class="pane__head"><h2 class="tape">Partien</h2><button class="net-filter-toggle" id="net-games-toggle" aria-controls="net-games-filter" aria-expanded="false" aria-label="Partien durchsuchen, filtern und sortieren"></button><button id="net-search" class="net-link">Gegner suchen</button></div>
+          <fieldset class="net-filter" id="net-games-filter" aria-label="Partien" hidden></fieldset>
+          <div id="net-games" class="net-list"></div>
+        </section>
+        <section class="pane net-chat">
+          <div class="pane__head">
+            <h2 class="tape" id="net-chat-title">Raumchat</h2>
+            <span id="net-chat-room" class="tag"></span>
+            <button class="net-link" id="net-inbox" hidden>Privat</button>
+            <button class="net-link" id="net-multiple" aria-haspopup="dialog" hidden>Mehrere anschreiben</button>
+            <button class="net-link" id="net-public" hidden>Zum Raumchat</button>
+          </div>
+          <div class="net-line" id="net-room-notice" hidden>
+            <span id="net-room-note" role="status"></span>
+            <button class="net-link" id="net-room-dismiss" aria-label="Raumhinweis schließen">OK</button>
+          </div>
+          <label class="net-line" id="net-recipient" hidden>An <select id="net-contact" aria-label="Privater Empfänger"></select></label>
+          <div id="net-log" class="chat__log" role="log" tabindex="0"></div>
+          <div class="net-line" id="net-recover" hidden>
+            <span>Entwurf vor dem Verbindungswechsel</span>
+            <button class="net-link" id="net-restore-draft">Entwurf laden</button>
+            <button class="net-link" id="net-drop-draft">Verwerfen</button>
+          </div>
+          <form class="net-line" id="net-chat"><input id="net-message" aria-label="Nachricht" maxlength="200" placeholder="Nachricht schreiben …" autocomplete="off" required><button class="btn" aria-label="Nachricht senden"><span class="ic ic-arrow"></span></button></form>
+          <form class="net-line" id="net-direct" hidden><input id="net-direct-message" aria-label="Privatnachricht" maxlength="200" autocomplete="off" required><button class="btn" aria-label="Privat senden"><span class="ic ic-arrow"></span></button></form>
+          <p id="net-direct-info" role="status" hidden></p>
+          <div id="net-channels" class="net-line" hidden>
+            <button class="net-link" id="net-talk" aria-label="Partiechat">Partiechat</button>
+            <span id="net-talk-info"></span>
+            <button class="net-link" id="net-mute" aria-pressed="false" hidden>Stummschalten</button>
+          </div>
+          <form class="net-line" id="net-setup-chat" hidden>
+            <input id="net-setup-message" aria-label="Nachricht zur Partie" placeholder="Nachricht zur Partie …" aria-describedby="net-talk-count" autocomplete="off" required>
+            <small id="net-talk-count">0 / 180</small>
+            <button class="btn" id="net-talk-send" aria-label="Im Partiechat senden" disabled><span class="ic ic-arrow"></span></button>
+          </form>
+          <dialog class="pane" id="net-mail" aria-labelledby="net-mail-title" aria-describedby="net-mail-help">
+            <form id="net-mail-form">
+              <div class="pane__head">
+                <h2 id="net-mail-title" class="tape">Privat schreiben</h2>
+                <span class="tag" id="net-mail-room"></span>
+              </div>
+              <p id="net-mail-help">Jeder erhält eine eigene Nachricht. Antworten siehst du im jeweiligen Privatchat.</p>
+              <div id="net-mail-people" class="net-list" role="group" aria-label="Empfänger auswählen"></div>
+              <label for="net-mail-text">Nachricht</label>
+              <input id="net-mail-text" aria-label="Nachricht an die Auswahl" placeholder="Privatnachricht schreiben …" autocomplete="off" maxlength="200" required>
+              <small>Der Lobbyserver kann mitlesen. Keine Zugangsdaten senden.</small>
+              <div id="net-mail-status" role="status"></div>
+              <div class="net-line">
+                <button type="button" id="net-mail-close" class="btn btn--secondary">Abbrechen</button>
+                <button type="submit" id="net-mail-send" class="btn" disabled>Privat senden</button>
+              </div>
+            </form>
+          </dialog>
+        </section>
+        <section class="pane net-setup">
+          <div class="pane__head"><h2 class="tape" id="net-title" tabindex="-1">Deine Partie</h2><span id="net-confirm-state" class="badge" role="status" hidden></span><span id="net-kind" class="tag"></span></div>
+          <div id="net-status" role="status" hidden></div>
+          <strong id="net-duel-target" hidden></strong>
+          <section id="net-running" aria-label="Aufstellung beim Start" hidden></section>
+          <button class="btn btn--secondary" id="net-interrupt" hidden>Vorbereitung abbrechen</button>
+          <div id="net-idle">
+            <div class="net-versus" aria-hidden="true">
+              <img src="assets/worm-green.svg" alt=""><strong>VS</strong><img id="net-third" src="assets/worm-blue.svg" alt="" hidden>
+              <img data-players="4" src="assets/worm-yellow.svg" alt="" hidden>
+              <img data-players="5" src="assets/worm-red.svg" alt="" hidden>
+              <img data-players="6" src="assets/worm-blue.svg" alt="" hidden>
+              <img src="assets/worm-pink.svg" alt="">
+            </div>
+            <label for="net-pair">Spielart</label><select id="net-pair"></select>
+            <div id="net-free-modes" hidden>
+              <label id="net-multi-label" hidden><input type="checkbox" id="net-multi"> Zwei Teams je Spieler</label>
+              <label id="net-trio-label" hidden><input type="checkbox" id="net-trio" aria-describedby="net-explain"> Drei Spieler</label>
+              <div id="net-group-label" hidden>
+                <label for="net-group-size">Gruppengröße</label>
+                <div class="net-line">
+                <select id="net-group-size" aria-describedby="net-explain">
+                  <option value="0">Nicht gewählt</option>
+                  <option value="4">4 Spieler</option>
+                  <option value="5">5 Spieler</option>
+                  <option value="6">6 Spieler</option>
+                </select>
+                <button type="button" class="btn btn--secondary" aria-label="Nächste Gruppengröße" title="Nächste Gruppengröße" id="net-next-group"><span class="ic ic-arrow" aria-hidden="true"></span></button>
+                </div>
+              </div>
+            </div>
+            <strong id="net-trio-rules" hidden></strong>
+            <p class="net-hint" id="net-explain"></p>
+            <label id="net-password-label" for="net-password">Spielpasswort <small>· optional</small></label><input id="net-password" type="password" autocomplete="off" placeholder="Ohne Passwort spielen">
+            <div class="net-line"><button class="btn" id="net-host"><span class="ic ic-arrow"></span>Partie eröffnen</button><button id="net-join" class="btn" hidden>Beitreten</button><button class="net-link" id="net-unselect" hidden>Zurück</button></div>
+          </div>
+          <dialog class="pane" id="net-confirm-dismiss" aria-labelledby="net-dismiss-question" aria-describedby="net-dismiss-note">
+            <h3 class="subhead" id="net-dismiss-question"></h3>
+            <p id="net-dismiss-note">Der Platz wird erst frei, wenn der Gast die Partie verlässt.</p>
+            <div class="net-line">
+              <button type="button" class="btn btn--secondary" id="net-dismiss-no" autofocus>Abbrechen</button>
+              <button type="button" class="btn btn--danger" id="net-dismiss-yes">Entfernen</button>
+            </div>
+          </dialog>
+          <div id="net-prepare" hidden>
+            <div id="net-teams"></div>
+            <form id="net-choose" class="net-line"><select aria-label="Lokales Team" id="net-team"></select><button type="button" class="btn btn--secondary" aria-label="Nächstes Team" id="net-next-team"><span class="ic ic-arrow"></span></button><button id="net-choose-team" class="btn">Wählen</button></form>
+            <img id="net-preview" alt="Vorschau der Spielfläche" hidden>
+            <small id="net-preview-status" role="status" hidden></small>
+            <div class="net-line" id="net-rules"></div>
+            <small id="net-group-notice" hidden></small>
+            <details id="net-options"><summary>Karte und Regeln ändern</summary>
+              <div id="net-saved-rules" class="net-line" hidden><select id="net-rule" aria-label="Gespeichertes Regelprofil"></select><button class="btn btn--secondary" id="net-load-rule">Anwenden</button></div>
+              <form id="net-settings">
+                <label>Karte<select id="net-map"></select></label><label>Regelprofil<select id="net-mode"></select></label>
+                <label>Würmer<input type="number" min="1" max="8" required id="net-worms"></label>
+                <label>Lebenspunkte<input type="number" min="1" max="1000" required id="net-health"></label>
+                <label>Zug in Sekunden<input type="number" min="1" max="120" required id="net-turn"></label>
+                <label>Runde in Minuten<input type="number" min="0" max="120" required id="net-round"></label>
+                <button class="btn">Übernehmen</button>
+                <button class="btn btn--secondary" id="net-random" type="submit" hidden>Zufall wählen</button>
+                <button class="btn btn--secondary" id="net-reroll" type="submit" hidden>Neu würfeln</button>
+              </form>
+              <form id="net-replace" hidden>
+                <p class="net-hint">Ein neues Angebot beendet diese Aufstellung. Beide Spieler wählen erneut. Eine Zufallskarte wird neu erzeugt.</p>
+                <label for="net-new-password">Neues Spielpasswort</label>
+                <div class="net-line"><input type="password" id="net-new-password" maxlength="16" autocomplete="off"><button class="btn btn--secondary">Gast wechseln</button></div>
+              </form>
+            </details>
+            <p id="net-ready" role="status"></p>
+            <div class="net-line"><button class="btn" id="net-start">Spiel starten</button><button class="btn" id="net-consent" hidden>Bereit</button><button class="btn btn--secondary" id="net-cancel">Zurückziehen</button></div>
+          </div>
+          <div id="net-result" hidden>
+            <div id="net-result-head"></div>
+            <div id="net-series" hidden></div>
+            <div id="net-result-actions"></div>
+          </div>
+          <form id="net-again" hidden>
+            <label for="net-again-password">Spielpasswort für die Revanche</label>
+            <div class="net-line"><input type="password" id="net-again-password" autocomplete="off" maxlength="16" required><button class="btn">Geschützt hosten</button></div>
+          </form>
+        </section>
+      </div>
+    </section>
+    <section id="library" data-page="library" aria-label="Teams und Karten" hidden></section>
+    <section id="community" class="pane" data-page="community" aria-label="Community" hidden></section>
+    <div id="portal-panels" hidden>
+    <div id="loading" class="notice notice--loading" role="status" aria-live="polite" hidden>
+      <span class="spinner" aria-hidden="true"></span><span id="loading-text">Wird geladen …</span>
+    </div>
+    <div id="error" class="notice notice--error" role="alert" hidden>
+      <span class="ic ic-alert" aria-hidden="true"></span><span id="error-text"></span>
+    </div>
+
+    <div class="board desktop-board" data-page="account" hidden>
+      <section class="pane" aria-labelledby="access-title">
+        <div class="pane__head"><h2 id="access-title" class="tape">Konto &amp; Verbindung</h2><span class="tag tag--lock">Lokal geschützt</span></div>
+        <div id="pending-invite" hidden>
+          <p id="pending-invite-target" class="pane__intro" role="status"></p>
+          <div class="actions">
+            <button id="prepare-invite" class="btn" type="button">Einladung vorbereiten</button>
+            <button id="forget-invite" class="btn btn--secondary" type="button">Verwerfen</button>
+          </div>
+        </div>
+        <div id="login-panel">
+          <p class="pane__intro">Melde dich mit deinem persönlichen Zugangscode aus dem BnG-Portal an. Der Code wird nur einmal gesendet und nicht gespeichert.</p>
+          <form id="login-form" class="form">
+            <div class="field">
+              <label for="access-code"><span class="ic ic-lock" aria-hidden="true"></span>Zugangscode</label>
+              <input id="access-code" name="access-code" type="password" required autocomplete="off" spellcheck="false" placeholder="Persönlichen Code eingeben">
+              <span class="field__hint">Windows schützt die gespeicherte Portaladresse, deinen Spielernamen und das Sitzungstoken.</span>
+            </div>
+            <div class="actions">
+              <button id="login-button" class="btn btn--big" type="submit"><span class="ic ic-arrow" aria-hidden="true"></span>Anmelden</button>
+              <button id="register-button" class="btn btn--secondary" type="button">Konto erstellen</button>
+              <button id="restore-button" class="btn btn--secondary" type="button"><span class="ic ic-refresh" aria-hidden="true"></span>Gespeicherte Anmeldung prüfen</button>
+            </div>
+          </form>
+        </div>
+        <div id="session-panel" hidden>
+          <div class="account-card">
+            <img src="assets/worm-pink.svg" alt="" class="account-card__worm">
+            <div><span class="label">Angemeldet als</span><strong id="player-name" class="account-card__name"></strong><span id="restore-note" class="account-card__note" hidden>Gespeicherte Sitzung wiederhergestellt</span></div>
+          </div>
+          <dl class="facts account-facts"><dt>Portal</dt><dd id="portal-address"></dd><dt>Schutz</dt><dd id="protection"></dd></dl>
+          <div class="actions account-actions">
+            <button id="refresh-button" class="btn btn--secondary" type="button"><span class="ic ic-refresh" aria-hidden="true"></span>Aktualisieren</button>
+            <button id="logout-button" class="btn btn--danger" type="button">Abmelden</button>
+          </div>
+        </div>
+      </section>
+
+      <aside class="pane guide-pane" aria-labelledby="scope-title">
+        <h2 id="scope-title" class="tape">Deine nächsten Schritte</h2>
+        <p class="pane__intro">Das Portal entscheidet, welche Aktionen gerade zulässig sind. Die Oberfläche zeigt nur diese Möglichkeiten.</p>
+        <ul class="scope-list">
+          <li><span class="scope-list__mark">1</span><span><strong>Begegnung erstellen</strong><br>Lade einen Gegner mit Modus, Server und Raum ein.</span></li>
+          <li><span class="scope-list__mark">2</span><span><strong>Suchen &amp; annehmen</strong><br>Starte deine eigene Suche oder nimm eine öffentliche Suche an.</span></li>
+          <li><span class="scope-list__mark">3</span><span><strong>Offenes erledigen</strong><br>Bestätige Ergebnisse, melde Widerspruch oder übernimm einen reservierten Host.</span></li>
+        </ul>
+      </aside>
+
+    </div>
+    <div class="board desktop-board" data-page="settings" hidden>
+      <section id="runtime-config-panel" class="pane pane--wide" aria-labelledby="runtime-config-title">
+        <div class="pane__head"><div><h2 id="runtime-config-title" class="tape">Spiel &amp; Beobachtung</h2><p class="pane__intro matches-intro">Für den Lobby-Chat brauchst du kein Spiel. Für eine Partie wähle deine Worms-2-Installation.</p></div></div>
+        <form id="runtime-config-form" class="form portal-form">
+          <div class="field field--wide game-folders">
+            <div class="game-folder-tools" id="game-folder-tools">
+              <label class="field__label" for="game-folder">Worms-2-Spielordner</label>
+              <button id="detect-folder-button" class="btn btn--small btn--secondary" type="button">Erneut suchen</button>
+            </div>
+            <div id="game-folder-note" class="field__hint" role="status" hidden></div>
+            <div id="game-folder-choices" role="group" aria-label="Gefundene Installationen" hidden></div>
+            <div class="game-folder-entry">
+              <input id="game-folder" type="text" aria-describedby="game-folder-check" autocomplete="off" spellcheck="false" placeholder="Installationsordner mit DATA/GAME.DAT">
+              <button id="browse-folder-button" class="btn btn--secondary" type="button" hidden>Ordner auswählen …</button>
+            </div>
+            <div id="game-folder-check" role="status" hidden></div>
+            <span id="game-folder-draft" class="field__hint" hidden>Speichere die Auswahl, um diesen Ordner zu verwenden.</span>
+          </div>
+          <div class="actions field--wide"><button id="save-runtime-button" class="btn" type="submit">Konfiguration speichern</button></div>
+        </form>
+      </section>
+
+      <section id="observation-panel" class="pane pane--wide" aria-labelledby="observation-title" hidden>
+        <div class="pane__head"><div><h2 id="observation-title" class="tape">Aktuelle Rundenbeobachtung</h2><p id="observation-game" class="pane__intro matches-intro"></p></div><span id="observation-state" class="badge badge--live">Bereit</span></div>
+        <p id="observation-status" class="runtime-status"></p>
+        <p id="observation-result" class="runtime-result" hidden></p>
+        <p id="observation-report" class="runtime-report" hidden></p>
+        <p id="observation-error" class="runtime-error" role="alert" hidden></p>
+        <ol id="observation-timeline" class="observation-timeline"></ol>
+        <div class="actions"><button id="cancel-observation-button" class="btn btn--danger" type="button" hidden>Beobachtung abbrechen</button></div>
+      </section>
+
+      <section id="pilot-info" class="pane pane--wide" aria-labelledby="pilot-info-title">
+        <div class="pane__head">
+          <h2 class="tape" id="pilot-info-title">Info</h2>
+          <strong id="pilot-build">BnG Community · Pilot 0.2.46 · P2</strong>
+        </div>
+        <p>Beim Start prüft der Client das Portal und kann deine gespeicherte Anmeldung wiederherstellen. Die Datenschutzhinweise findest du unter docs/PRIVACY.md im Downloadpaket.</p>
+        <label><input id="auto-portal" type="checkbox"> <span>Portal beim Start automatisch verbinden</span></label>
+        <p>Diese Einstellung gilt ab dem nächsten Start. Anmeldung und Erneut versuchen verbinden das Portal auf deinen Wunsch.</p>
+        <p>Für ein Update lade das aktuelle ZIP-Paket herunter und entpacke es in einen neuen Ordner.</p>
+        <div class="pane__head">
+          <h2 class="tape" id="diagnostics-title" tabindex="-1">Hilfe &amp; Diagnose</h2>
+        </div>
+        <p>Das ZIP enthält Versionen, Prüfsummen, Verbindungs- und Spielzustände sowie Fehlerkategorien. Zugangscodes, Namen und Chattexte sind ausgeschlossen.</p>
+        <p>Pro Profil bleiben bis zu 2.048 Ereignisse für höchstens sieben Tage auf diesem PC. Es gibt keinen automatischen Upload. Du entscheidest, ob du das ZIP weitergibst.</p>
+        <div class="actions" id="diagnostics-actions">
+          <button class="btn btn--secondary" id="diagnostics-review" type="button" aria-controls="diagnostics-preview" aria-expanded="false">Vorschau anzeigen</button>
+          <button class="btn" id="diagnostics-save" type="button" disabled>Diagnosepaket speichern</button>
+          <button class="btn btn--danger" id="diagnostics-delete" type="button">Protokolle löschen</button>
+        </div>
+        <p id="diagnostics-status" role="status">Prüfe vor dem Speichern die Vorschau.</p>
+        <pre id="diagnostics-preview" tabindex="0" role="region" aria-label="Inhalt des Diagnosepakets" dir="ltr" hidden></pre>
+      </section>
+
+    </div>
+    <div class="board desktop-board" data-page="matches" hidden>
+      <section id="create-panel" class="pane" aria-labelledby="create-title">
+        <div class="pane__head"><h2 id="create-title" class="tape">Neue Begegnung</h2><span class="tag">Einladung</span></div>
+        <p class="pane__intro" id="create-intro">Der Gastgeber meldet das Ergebnis. Du bestätigst es als Gast.<span id="create-series" hidden> Zwei Siege entscheiden die Serie.</span></p>
+        <form id="create-form" class="form portal-form">
+          <div class="field field--wide"><label for="create-opponent">Gegner</label><input id="create-opponent" list="opponent-options" required autocomplete="off" placeholder="Name aus der Liste oder manuell"><datalist id="opponent-options"></datalist></div>
+          <div class="field"><label for="create-mode">Modus</label><select id="create-mode"><option value="bng">BnG</option><option value="roper">Roper</option></select></div>
+          <div class="field"><label for="create-format">Format</label><select id="create-format" aria-describedby="create-intro"><option value="1">Einzelpartie</option><option value="3">Best-of-3</option></select></div>
+          <div class="field"><label for="create-server">Server</label><select id="create-server"><option value="FRAG_NET">Frag-Net</option><option value="NETWORKS_333">333networks</option></select></div>
+          <div class="field"><label for="create-room">Raum</label><input id="create-room" required autocomplete="off" placeholder="Spielraum"></div>
+          <p id="create-note" class="field--wide" role="status" hidden></p>
+          <div class="actions field--wide"><button id="create-button" class="btn" type="submit" aria-describedby="create-note"><span class="ic ic-arrow" aria-hidden="true"></span><span id="create-label">Begegnung erstellen</span></button></div>
+        </form>
+      </section>
+
+      <section id="seek-panel" class="pane" aria-labelledby="seek-title">
+        <div class="pane__head"><h2 id="seek-title" class="tape">Eigene Suche</h2><span id="own-seek-badge" class="badge badge--stale">Nicht aktiv</span></div>
+        <p class="pane__intro">Du suchst als Gast und bestätigst das Ergebnis. Wer annimmt, ist Gastgeber und meldet es.</p>
+        <p id="own-seek-summary" class="pane__intro">Du suchst aktuell nicht öffentlich nach einem Spiel.</p>
+        <form id="seek-form" class="form portal-form">
+          <div class="field"><label for="seek-mode">Modus</label><select id="seek-mode"><option value="bng">BnG</option><option value="roper">Roper</option></select></div>
+          <div class="field"><label for="seek-server">Server</label><select id="seek-server"><option value="FRAG_NET">Frag-Net</option><option value="NETWORKS_333">333networks</option></select></div>
+          <div class="field field--wide"><label for="seek-room">Raum</label><input id="seek-room" required autocomplete="off" placeholder="Name des Spielraums"></div>
+          <div class="actions field--wide"><button id="seek-button" class="btn" type="submit"><span class="ic ic-refresh" aria-hidden="true"></span>Suche starten / erneuern</button><button id="stop-seek-button" class="btn btn--secondary" type="button" hidden>Suche beenden</button></div>
+        </form>
+      </section>
+
+      <section class="pane pane--wide matches-pane" aria-labelledby="matches-title">
+        <div class="pane__head"><div><h2 id="matches-title" class="tape">Meine Begegnungen</h2><p class="pane__intro matches-intro">Handlungsbedarf ist hervorgehoben. Host- und PC-Meldung bleiben getrennt sichtbar.</p></div><button id="matches-refresh" class="btn btn--secondary" type="button">Aktualisieren</button></div>
+        <div id="matches-signed-out" class="empty-state"><img src="assets/worm-blue.svg" alt="" class="empty-state__worm"><h3>Noch nicht angemeldet</h3><p>Nach der Anmeldung erscheinen hier deine Portalübersicht und Aktionen.</p></div>
+        <div id="matches-empty" class="empty-state" hidden><img src="assets/worm-green.svg" alt="" class="empty-state__worm"><h3>Keine Begegnungen gefunden</h3><p>Erstelle oben eine Einladung oder nimm eine öffentliche Suche an.</p></div>
+        <div id="matches-unavailable" class="empty-state" hidden><img src="assets/worm-yellow.svg" alt="" class="empty-state__worm"><h3>Übersicht nicht erreichbar</h3><p>Prüfe die Fehlermeldung oben und aktualisiere erneut.</p></div>
+        <section id="rematch-choices" aria-labelledby="rematch-title" hidden>
+          <h3 id="rematch-title" tabindex="-1">Welche Begegnung möchtest du ansehen?</h3>
+          <p id="rematch-context"></p>
+          <div id="rematch-options"></div>
+          <button class="btn btn--secondary" id="rematch-dismiss" type="button">Auswahl schließen</button>
+        </section>
+        <ul id="match-list" class="match-list" aria-live="polite"></ul>
+      </section>
+
+      <section id="public-panel" class="pane pane--wide" aria-labelledby="public-title">
+        <div class="pane__head"><div><h2 id="public-title" class="tape" tabindex="-1">Öffentliche Suchen</h2><p class="pane__intro matches-intro">Prüfe die Partielänge, bevor du als Gastgeber zusagst.</p></div></div>
+        <p id="seek-updated" role="status" hidden>Die Suche hat sich geändert oder ist nicht mehr verfügbar. Prüfe die aktuelle Liste.</p>
+        <div id="seeking-empty" class="empty-inline" hidden>Aktuell sind keine öffentlichen Suchen verfügbar.</div>
+        <ul id="seeking-list" class="lobby-list"></ul>
+      </section>
+
+      <section id="hosts-panel" class="pane pane--wide" aria-labelledby="hosts-title">
+        <div class="pane__head"><div><h2 id="hosts-title" class="tape">Wartende Gastgeber</h2><p class="pane__intro matches-intro">Diese PC-Gastgeber warten bereits im jeweiligen Spiel.</p></div></div>
+        <div id="hosts-empty" class="empty-inline" hidden>Aktuell wartet kein Gastgeber.</div>
+        <ul id="host-list" class="lobby-list"></ul>
+      </section>
+    </div>
+    </div>
+  </main>
+
+  <dialog id="seek-review" class="pane" aria-labelledby="seek-question" aria-describedby="seek-place seek-roles seek-condition"></dialog>
+  <footer class="site-foot">
+    <img class="site-foot__worm" src="assets/worm-red.svg" alt="">
+    <div class="site-foot__body"><div class="wrap site-foot__inner">
+      <p class="site-foot__title">BnG Community · Pilot 0.2.46 · P2</p>
+      <button class="btn btn--secondary btn--small" id="diagnostics-link" type="button" aria-controls="pilot-info">Hilfe &amp; Diagnose</button>
+    </div></div>
+  </footer>
+  <div id="announcer" class="visually-hidden" role="status" aria-live="polite"></div>
+</body>
+</html>

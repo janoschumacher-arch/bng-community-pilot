@@ -1,0 +1,15 @@
+/pc-helper/desktop/build/
+/pc-helper/desktop/frontend/wailsjs/
+node_modules/
+*.exe
+*.test
+*.syso
+*.prof
+*.dll
+*.sqlite*
+*.db
+*.zip
+*.log
+*.bin
+.env*
+coverage.out

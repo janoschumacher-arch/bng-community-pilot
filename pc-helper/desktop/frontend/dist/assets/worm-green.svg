@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- BnG-Pilot · eigener Zeichensatz: Wurm-Portraet in einer Teamfarbe (green). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
+  <path d="M60 10C90 10 104 36 103 64C102 94 86 111 60 111C34 111 18 94 17 64C16 36 30 10 60 10Z" fill="#8FB05A" stroke="#241509" stroke-width="5" stroke-linejoin="round"/>
+  <ellipse cx="33" cy="79" rx="9" ry="5.4" fill="#C6DCA0" opacity=".75"/>
+  <ellipse cx="87" cy="79" rx="9" ry="5.4" fill="#C6DCA0" opacity=".75"/>
+  <ellipse cx="45" cy="52" rx="13.5" ry="18.5" fill="#FFFFFF" stroke="#241509" stroke-width="3.6"/>
+  <ellipse cx="76" cy="52" rx="14" ry="19" fill="#FFFFFF" stroke="#241509" stroke-width="3.6"/>
+  <ellipse cx="47.5" cy="56" rx="5" ry="7" fill="#241509"/>
+  <ellipse cx="74" cy="56" rx="5.2" ry="7.2" fill="#241509"/>
+  <circle cx="45.8" cy="52.4" r="1.7" fill="#FFFFFF"/>
+  <circle cx="72.2" cy="52.2" r="1.8" fill="#FFFFFF"/>
+  <g fill="none" stroke="#241509" stroke-width="5" stroke-linecap="round">
+    <path d="M29 29Q42 22 57 27"/>
+    <path d="M64 27Q79 22 91 29"/>
+    <path d="M42 85Q60 99 79 83"/>
+  </g>
+</svg>

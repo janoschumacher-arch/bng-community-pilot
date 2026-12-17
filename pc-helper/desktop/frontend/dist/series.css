@@ -1,0 +1,11 @@
+/* The score expands in-place. Reuse the network and portal theme. */
+#net-series {display:grid;gap:5px;min-width:0;overflow-wrap:anywhere}
+#net-series[hidden] {display:none}
+#net-series details {min-width:0;border-block:1px solid currentColor;padding-block:.4rem}
+#net-series summary {cursor:pointer;font-weight:900;line-height:1.35}
+#net-series summary small {display:block;font-weight:700}
+#net-series ol {margin:.4rem 0;padding:0;max-height:12rem;overflow:auto}
+#net-series li {display:grid;gap:.15em;padding:.4em 0}
+#net-series li+li {border-top:1px dotted currentColor}
+#net-series summary:focus-visible {outline:3px solid var(--red-deep);outline-offset:1px}
+#net-series button {width:100%}

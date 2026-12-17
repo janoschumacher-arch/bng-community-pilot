@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- BnG-Pilot · eigener Zeichensatz: eingerissenes Papierband fuer den Titel im Kopfband.
+     Wird auf die Breite und Hoehe des Titels gestreckt (preserveAspectRatio="none"),
+     damit die Risszacken mitwachsen. Kontur und Faserstreifen sind gezeichnet. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 112" preserveAspectRatio="none">
+  <!-- Papier mit Tintenkontur -->
+  <path d="M5 15L27 10L46 14L63 8L90 13L109 9L141 14L172 9L197 13L230 8L253 13L285 9L306 14L334 8L363 13L392 9L421 14L447 9L471 14L475 18L472 36L477 55L472 75L476 95L452 101L431 96L406 104L380 98L353 104L322 97L300 105L271 98L245 104L227 93L206 104L178 98L151 106L121 98L97 105L75 97L51 103L22 96L5 101L8 78L4 56L9 34Z"
+        fill="#F6E9C8" stroke="#241509" stroke-width="3" stroke-linejoin="round"/>
+  <!-- Risskanten: kleine ausgefranste Fasern ohne Kontur -->
+  <g fill="#F6E9C8">
+    <path d="M84 10l7 4-10 1zM262 10l8 3-11 2zM430 8l9 4-12 1z"/>
+    <path d="M112 103l9-3-4 6zM258 103l9-4-2 7zM367 103l9-3-3 6z"/>
+  </g>
+  <!-- Papierfasern -->
+  <g fill="none" stroke="#241509" stroke-width="1.4" stroke-linecap="round" opacity=".1">
+    <path d="M34 62c70-6 138 7 206 0s132-5 206 2"/>
+    <path d="M52 28c46 5 88-3 130 1M300 84c44-4 84 5 128 0"/>
+  </g>
+  <!-- leicht gebraunter Rand -->
+  <path d="M8 18L472 18" fill="none" stroke="#241509" stroke-width="4" opacity=".05"/>
+</svg>

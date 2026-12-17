@@ -1,0 +1,15 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "bng-community-pilot",
+  "outputfilename": "bng-community-pilot",
+  "frontend:install": "",
+  "frontend:build": "",
+  "frontend:dev:watcher": "",
+  "frontend:dev:serverUrl": "auto",
+  "info": {
+    "companyName": "BnG-Pilot",
+    "productName": "BnG Community · Pilot 0.2.46 · P2",
+    "productVersion": "0.2.46.2",
+    "comments": "BnG Community · Pilot 0.2.46 · P2"
+  }
+}
