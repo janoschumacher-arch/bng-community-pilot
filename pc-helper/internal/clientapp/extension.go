@@ -64,10 +64,24 @@ func communityError(action string, err error) string {
 }
 
 func (c *Controller) Community(req portal.CommunityRequest) CommunityReply {
+	// Specialized actions below do not all use CommunityRequest.Valid.
+	if req.Action != "create-cup" && (req.Scoring != "" || req.BestOf != 0) {
+		return CommunityReply{Error: "Überprüfe Namen, Zeichensatz und Eingaben."}
+	}
 	if req.Action != "league-propose" && (req.Slot1 != "" || req.Slot2 != "") {
 		return CommunityReply{Error: "Termine können nur in der eigenen Titelpaarung vorgeschlagen werden."}
 	}
 	switch req.Action {
+	case "cup-series":
+		return c.roundSeries(req)
+	case "network-report":
+		return c.networkReport(req)
+	case "open-series":
+		return c.openSeries(req)
+	case "league-interrupt-prepare", "league-interrupt":
+		return c.leagueInterrupt(req)
+	case "league-paused", "league-resume":
+		return c.leagueResume(req)
 	case "league-title-prepare", "league-title-create", "league-title-open":
 		return c.titleRound(req)
 	}
@@ -92,6 +106,25 @@ func (c *Controller) Community(req portal.CommunityRequest) CommunityReply {
 	if req.Action == "round-series" {
 		return c.roundSeries(req)
 	}
+	// The bracket or creation form may outlive its organizer's session. Keep the local
+	// revision out of the generic portal request, even on a retry.
+	var bracketRevision uint64
+	if req.Action == "winner" || req.Action == "reopen" || req.Action == "create-cup" {
+		bracketRevision, req.AccountRevision = req.AccountRevision, 0
+		if bracketRevision == 0 {
+			return CommunityReply{Error: "Die Anmeldung hat sich geändert."}
+		}
+	}
+	if req.Action == "winner" || req.Action == "reopen" {
+		want := portal.CommunityRequest{Action: req.Action, ID: req.ID, Pair: req.Pair}
+		if req.Action == "winner" {
+			want.Winner, want.Score = req.Winner, req.Score
+		}
+		if req != want || req.Pair > 1<<53-1 || len(req.Score) > 12 ||
+			strings.IndexFunc(req.Score, func(r rune) bool { return r < ' ' || r > '~' }) >= 0 {
+			return CommunityReply{Error: "Überprüfe Namen, Zeichensatz und Eingaben."}
+		}
+	}
 	api, ok := c.portal.(communityAPI)
 	if !ok || (!req.Valid() && req.Action != "manual" && req.Action != "assign-report") {
 		return CommunityReply{Error: "Diese Portalfunktion ist nicht verfügbar."}
@@ -107,6 +140,10 @@ func (c *Controller) Community(req portal.CommunityRequest) CommunityReply {
 	if !req.Public() && !signedIn {
 		return fail("Melde dich zuerst an.")
 	}
+	if bracketRevision != 0 && (stored.Player == "" || !c.activeAccountRevision(stored, bracketRevision) ||
+		restored && c.Snapshot().Auth.SessionIssue != "") {
+		return fail("Die Anmeldung hat sich geändert.")
+	}
 	if req.Action == "register" && signedIn {
 		return fail("Melde dich vor einer Registrierung ab.")
 	}
@@ -116,6 +153,9 @@ func (c *Controller) Community(req portal.CommunityRequest) CommunityReply {
 	// Only a request carrying this session can establish that it expired.
 	// Public profiles, for example, do use the token when signed in.
 	token := stored.Token
+	if req.Action == "tournaments" && signedIn {
+		bracketRevision = c.Snapshot().Auth.AccountRevision
+	}
 	if req.Action == "ladder" || req.Action == "capabilities" {
 		token = ""
 	}
@@ -128,6 +168,15 @@ func (c *Controller) Community(req portal.CommunityRequest) CommunityReply {
 		data, err = c.manualReport(api, stored.Player, token, req)
 	default:
 		data, err = api.Community(c.ctx, token, req)
+	}
+	// Never return organizer permissions or a late creation receipt to a
+	// different login, even if the player name is unchanged.
+	if req.Action == "create-cup" || data.CupSetup != nil {
+		if !signedIn || !c.activeAccountRevision(stored, bracketRevision) ||
+			restored && c.Snapshot().Auth.SessionIssue != "" ||
+			data.CupSetup != nil && (req.Action != "tournaments" || data.CupSetup.Player != stored.Player) {
+			return fail("Die Anmeldung hat sich geändert.")
+		}
 	}
 	if err != nil {
 		var local communityProblem
@@ -269,8 +318,7 @@ func (c *Controller) assignReport(api communityAPI, account, token string, r por
 // capture an offline report while its local match is valid.
 func (c *Controller) manualReport(api communityAPI, account, token string, r portal.CommunityRequest) (portal.CommunityData, error) {
 	var empty portal.CommunityData
-	if !matchIDPattern.MatchString(r.ID) || r.Seconds < 0 || r.Seconds > 86400 ||
-		(r.Winner != "pc" && r.Winner != "android" && r.Winner != "draw") {
+	if !validManualScore(r) {
 		return empty, communityProblem("Wähle das Ergebnis und die Dauer in Sekunden.")
 	}
 	if !c.runtime.enabled {
@@ -292,6 +340,16 @@ func (c *Controller) manualReport(api communityAPI, account, token string, r por
 		m.Role != portal.RoleHost || !strings.EqualFold(m.Host, account) || (m.AppPaired && m.HostState != portal.PresenceClosed) {
 		return empty, communityProblem("Nur der berechtigte Gastgeber kann dieses Ergebnis melden. Bitte aktualisieren.")
 	}
+	return c.storeManualReport(account, m, r)
+}
+
+func validManualScore(r portal.CommunityRequest) bool {
+	return matchIDPattern.MatchString(r.ID) && r.Seconds >= 0 && r.Seconds <= 86400 &&
+		(r.Winner == "pc" || r.Winner == "android" || r.Winner == "draw")
+}
+
+func (c *Controller) storeManualReport(account string, m MatchView, r portal.CommunityRequest) (portal.CommunityData, error) {
+	var empty portal.CommunityData
 	c.runtime.mu.Lock()
 	defer c.runtime.mu.Unlock()
 	if c.reportBlockedLocked(m.ID) {
@@ -305,7 +363,11 @@ func (c *Controller) manualReport(api communityAPI, account, token string, r por
 		return empty, communityProblem("Die Meldung ist bereits abgeschlossen. Bitte aktualisieren.")
 	}
 	c.mu.Lock()
-	c.recordMatchesLocked([]MatchView{m})
+	// The network command can only select a current, verified Home row.
+	// A single-row refresh would discard links for other ongoing series.
+	if r.Action != "network-report" {
+		c.recordMatchesLocked([]MatchView{m})
+	}
 	c.reports[m.ID] = entry
 	c.revision++
 	c.mu.Unlock()

@@ -305,6 +305,9 @@ func (c *Controller) invite(opponent, mode, server, room string, bestOf int, rev
 	entries, loaded := c.invitations[player]
 	entries = slices.Clone(entries)
 	matches := c.matches
+	if bestOf == 0 {
+		revision = c.accountRevision
+	}
 	c.mu.RUnlock()
 	if !loaded {
 		return c.finish("Keine neue Einladung.", "Die gespeicherten Einladungen sind nicht lesbar. Prüfe deine Begegnungen.")
@@ -333,6 +336,7 @@ func (c *Controller) invite(opponent, mode, server, room string, bestOf int, rev
 	const storageError = "Die Einladung konnte lokal nicht gesichert werden. Prüfe deine Begegnungen."
 	const unresolved = "Einladung ungeklärt. Bitte prüfe sie vor einem weiteren Versand."
 	created := false
+	var receipt portal.MatchCreated
 	if !check {
 		task := invitation{Request: req, SessionTag: tag, BestOf: bestOf}
 		// A previous session may have lost its receipt. Do not resend or
@@ -349,7 +353,6 @@ func (c *Controller) invite(opponent, mode, server, room string, bestOf int, rev
 		if !c.saveInvitations(player, entries) {
 			return c.finish("Keine neue Einladung.", storageError)
 		}
-		var receipt portal.MatchCreated
 		var postErr error
 		if bestOf == 3 {
 			receipt, postErr = c.reserveFirstSeries(stored, revision, req, home.Seeking)
@@ -410,6 +413,15 @@ func (c *Controller) invite(opponent, mode, server, room string, bestOf int, rev
 	}
 	entry := entries[idx]
 	view := entry.view(player, matches)
+	focus := func(reply Snapshot) Snapshot {
+		// Rechecks may recover a matching invitation without a receipt.
+		// They must never navigate automatically or select by name.
+		if !created || view.MatchID != receipt.ID {
+			return reply
+		}
+		return c.focusCreatedMatch(reply, revision, MatchView{ID: receipt.ID, Role: portal.RoleGuest,
+			Opponent: player, Host: req.Opponent, Mode: req.Mode, Server: req.Server, Room: req.Room})
+	}
 	if entry.Manual && view.State != "pending" {
 		return c.finish("Keine neue Einladung.", "Die Einladung ist nicht sicher zugeordnet. Prüfe die Begegnungsliste. Es wurde nichts erneut gesendet.")
 	}
@@ -418,7 +430,7 @@ func (c *Controller) invite(opponent, mode, server, room string, bestOf int, rev
 		return c.finish("Mehrere mögliche Begegnungen.", "Wähle die passende Begegnung aus der Liste. Die Einladung wurde nicht wiederholt.")
 	case "found":
 		if bestOf == 3 {
-			return c.verifyFirstSeries(stored, entries, idx, view, created)
+			return focus(c.verifyFirstSeries(stored, entries, idx, view, created))
 		}
 		if !created {
 			if entry.Expected == "" {
@@ -443,5 +455,5 @@ func (c *Controller) invite(opponent, mode, server, room string, bestOf int, rev
 	if check {
 		return c.finish("Keine neue offene Einladung gefunden. Es wurde nichts gesendet. Bei Bedarf kannst du erneut einladen.", "")
 	}
-	return c.finish("Begegnung erstellt. Übersicht aktualisiert.", "")
+	return focus(c.finish("Begegnung erstellt. Übersicht aktualisiert.", ""))
 }

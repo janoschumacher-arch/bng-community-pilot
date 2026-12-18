@@ -17,10 +17,10 @@ var errDuelChanged = errors.New("Die Spieler oder das Angebot für das freie Due
 // reports a name with a separate sender ID, never a portal identity.
 type duelTarget struct {
 	groupRoster
-	peer             string
-	joined, released bool
-	check            func() error
-	send, hold       func(uint32, []byte) error
+	peer                    string
+	joined, released, multi bool
+	check                   func() error
+	send, hold              func(uint32, []byte) error
 }
 
 func (s Snapshot) selectDuel(q Command, v lobby.Snapshot) (*duelTarget, error) {
@@ -61,14 +61,14 @@ func (d *duelTarget) refresh(ctx context.Context, c *lobby.Client) error {
 func (a *attempt) duelRoom(v lobby.Snapshot) error {
 	d := a.duel
 	if !a.hosting || a.groupPlay() || a.match.ID != "" || a.nickname != d.local || a.room != d.room ||
-		a.offer.Name != d.local || a.offer.RelayName != d.local || !d.present(v) || a.checkListedOffer(v, false) != nil {
+		a.offer.Name != offerTitle(d.local, d.server, d.multi) || a.offer.RelayName != d.local || !d.present(v) || a.checkListedOffer(v, d.multi) != nil {
 		return errDuelChanged
 	}
 	return nil
 }
 
 func (a *attempt) checkDuel(v lobby.Snapshot, setup pregame.Snapshot) error {
-	if !setup.Hosting || setup.Trio || setup.MultiTeam || setup.Host != a.duel.local || setup.Guest != a.duel.peer {
+	if !setup.Hosting || setup.Trio || setup.MultiTeam != a.duel.multi || setup.Host != a.duel.local || setup.Guest != a.duel.peer {
 		return errDuelChanged
 	}
 	return a.duelRoom(v)

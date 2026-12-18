@@ -181,17 +181,22 @@ func TestLoginAbortCrossesSuccessfulReply(t *testing.T) {
 }
 
 func TestLoginAbortAtRoomListAndReconnect(t *testing.T) {
-	peers := make(chan net.Conn, 3)
+	type dial struct {
+		net.Conn
+		at time.Time
+	}
+	peers := make(chan dial, 3)
 	m, views := loginMenu(t, nil, func(context.Context, string, string) (net.Conn, error) {
+		at := time.Now()
 		client, peer := net.Pipe()
-		peers <- peer
+		peers <- dial{peer, at}
 		return client, nil
 	})
 	start := func(n uint64) (net.Conn, <-chan Snapshot) {
 		t.Helper()
 		done := beginLogin(m)
 		loginView(t, views, func(s Snapshot) bool { return s.Lobby.Connecting && s.Lobby.Connection == n })
-		peer := <-peers
+		peer := (<-peers).Conn
 		t.Cleanup(func() { peer.Close() })
 		if err := peer.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 			t.Fatal(err)
@@ -229,23 +234,33 @@ func TestLoginAbortAtRoomListAndReconnect(t *testing.T) {
 		t.Fatal("delayed abort disconnected a completed login")
 	}
 	checkLoginLock(t, m, true)
+	beforeDrop := time.Now()
 	second.Close()
 	pending := loginView(t, views, func(s Snapshot) bool { return s.Lobby.Reconnecting && !s.Lobby.Connecting })
-	until := time.UnixMilli(pending.Lobby.Guard[pending.Lobby.Server].RetryAt)
-	if !until.After(time.Now()) || until.After(time.Now().Add(12*time.Second+time.Millisecond)) {
-		t.Fatal("unexpected retry window", until)
+	observed := time.Now()
+	// RetryAt is a wall-clock display value rounded up to milliseconds.
+	// Convert the remaining duration once. Compare monotonic timestamps
+	// across the wait, just as the guard does, and sample the dial itself
+	// so a delayed receiver cannot hide a premature reconnect.
+	remaining := time.UnixMilli(pending.Lobby.Guard[pending.Lobby.Server].RetryAt).Sub(observed)
+	if remaining <= 0 || remaining > 12*time.Second+time.Millisecond {
+		t.Fatal("unexpected retry window", remaining)
 	}
-	var third net.Conn
+	var third dial
 	select {
 	case third = <-peers:
-		if time.Now().Before(until.Add(-time.Millisecond)) {
-			t.Fatal("automatic reconnect before countdown expired")
+		if third.at.Sub(beforeDrop) < 10*time.Second || third.at.Sub(observed) < remaining-time.Millisecond {
+			t.Fatalf("early reconnect: %v since drop, waited %v for %v remaining",
+				third.at.Sub(beforeDrop), third.at.Sub(observed), remaining)
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("no automatic reconnect after cooldown")
 	}
 	defer third.Close()
 	retry := loginView(t, views, func(s Snapshot) bool { return s.Lobby.Reconnecting && s.Lobby.Connecting })
+	if retry.Lobby.Guard[retry.Lobby.Server].RetryAt != 0 {
+		t.Fatal("reconnect started while the guard still indicated a cooldown")
+	}
 	if s := m.Do(Command{Action: "cancel-connect", Connection: retry.Lobby.Connection}); s.Error != lobby.ErrStale.Error() {
 		t.Fatal("login abort affected automatic reconnect")
 	}

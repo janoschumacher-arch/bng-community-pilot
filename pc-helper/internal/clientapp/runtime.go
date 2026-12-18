@@ -66,6 +66,7 @@ type ObservationEventView struct {
 // error, which is deliberately kept away from snapshots and events.
 type ReportView struct {
 	MatchID    string `json:"matchId"`
+	GuestGame  string `json:"guestGame,omitempty"`
 	Winner     string `json:"winner"`
 	Seconds    int    `json:"seconds"`
 	State      string `json:"state"`
@@ -73,6 +74,7 @@ type ReportView struct {
 	HTTPStatus int    `json:"httpStatus"`
 	Receipt    string `json:"receipt"`
 	StatusText string `json:"statusText"`
+	RetryAt    string `json:"retryAt,omitempty"`
 }
 
 // ObservationView is the current or most recent observation. Active remains
@@ -138,6 +140,7 @@ type runtimeState struct {
 	processLock    *report.ProcessLock
 
 	transition  sync.Mutex
+	handoff     sync.Mutex      // final game launch and interruption submission are mutually exclusive
 	lobbyOpen   bool            // excludes the classic wrapper while logged into the integrated menu
 	wrapperDone <-chan struct{} // protected by transition, independent of match observation
 	mu          sync.Mutex
@@ -153,7 +156,7 @@ type runtimeState struct {
 
 	reportMu      sync.Mutex
 	reportWake    chan struct{}
-	reportQueued  map[string]bool
+	reportQueued  map[string]time.Time
 	reportRunning map[string]bool
 	workerWG      sync.WaitGroup
 }
@@ -200,7 +203,7 @@ func (c *Controller) initRuntime(opts RuntimeOptions) error {
 		c.runtime.now = time.Now
 	}
 	c.runtime.reportWake = make(chan struct{}, 1)
-	c.runtime.reportQueued = make(map[string]bool)
+	c.runtime.reportQueued = make(map[string]time.Time)
 	c.runtime.reportRunning = make(map[string]bool)
 
 	processLock, err := report.AcquireProcessLock(filepath.Join(opts.StateDir, "reports.lock"))
@@ -246,6 +249,9 @@ func reportView(entry report.Entry) ReportView {
 		view.StatusText = fmt.Sprintf("Vom Portal endgültig abgelehnt (Status %d) · Browserweg verwenden", entry.HTTPStatus)
 	default:
 		view.StatusText = fmt.Sprintf("Meldung gespeichert, Übertragung ausstehend · %d Versuch(e)", entry.Attempts)
+		if !entry.RetryAt.IsZero() {
+			view.RetryAt = entry.RetryAt.UTC().Format(time.RFC3339Nano)
+		}
 		switch entry.HTTPStatus {
 		case http.StatusUnauthorized:
 			// The ledger survives re-login. Only a live response checked
@@ -302,9 +308,41 @@ func (c *Controller) reportViewsLocked() []ReportView {
 			views = append(views, ReportView{State: string(entry.State), StatusText: "Meldung gespeichert. Melde dich erneut an."})
 			continue
 		}
-		views = append(views, reportView(entry))
+		view := reportView(entry)
+		view.GuestGame = c.guestReportGameLocked(entry)
+		views = append(views, view)
 	}
 	return views
+}
+
+// reportViewsLocked has verified the portal, account and match UUID. That
+// proof can outlive the Home row. Only a single current card can establish
+// the guest role for a local comparison, even after restarting the client.
+func (c *Controller) guestReportGameLocked(entry report.Entry) string {
+	if c.sessionExpired || c.pollPaused || c.current.Token == "" || c.current.Portal != c.portalAddress ||
+		entry.CapturedAt.IsZero() || strings.TrimSpace(entry.Game) == "" ||
+		!inviteName.MatchString(c.current.Player) || !inviteName.MatchString(entry.Account) {
+		return ""
+	}
+	// Host receipts and unknown receipt types cannot prove a guest report.
+	if (entry.State == report.Accepted && entry.Receipt != "pc-reported") ||
+		(entry.State != report.Accepted && entry.Receipt != "") {
+		return ""
+	}
+	var game string
+	for i := range c.matches {
+		m := &c.matches[i]
+		if m.ID != entry.MatchID {
+			continue
+		}
+		if game != "" || m.Mode != "bng" || m.Role != portal.RoleGuest || m.Game != entry.Game ||
+			!inviteName.MatchString(m.Opponent) || strings.Trim(m.Opponent, ".") == "" ||
+			!entry.ForAccount(m.Opponent) || !validTitleOpponent(m.Opponent, m.Host) {
+			return ""
+		}
+		game = m.Game
+	}
+	return game
 }
 
 func (c *Controller) retryPendingReports() {
@@ -324,12 +362,23 @@ func (c *Controller) queueReport(matchID string) {
 		return
 	}
 	entry, ok := c.runtime.ledger.Entry(matchID)
-	if !ok || !c.belongsToSession(entry) {
+	if !ok {
 		return
 	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	c.queueReportLocked(entry)
+}
+
+// Requires c.mu. The worker checks the ledger and session again at delivery.
+func (c *Controller) queueReportLocked(entry report.Entry) {
+	if !c.runtime.enabled || !c.belongsToSessionLocked(entry) {
+		return
+	}
+	matchID := entry.MatchID
 	c.runtime.reportMu.Lock()
-	if !c.runtime.reportQueued[matchID] && !c.runtime.reportRunning[matchID] {
-		c.runtime.reportQueued[matchID] = true
+	if _, queued := c.runtime.reportQueued[matchID]; !queued && !c.runtime.reportRunning[matchID] {
+		c.runtime.reportQueued[matchID] = entry.RetryAt
 		select {
 		case c.runtime.reportWake <- struct{}{}:
 		default:
@@ -338,18 +387,16 @@ func (c *Controller) queueReport(matchID string) {
 	c.runtime.reportMu.Unlock()
 }
 
-func (c *Controller) belongsToSession(entry report.Entry) bool {
-	if entry.State != report.Pending || entry.Portal != c.portalAddress {
-		return false
-	}
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.current != nil && entry.Account != "" && entry.ForAccount(c.current.Player) && c.verifiedMatches[entry.MatchID]
+func (c *Controller) belongsToSessionLocked(entry report.Entry) bool {
+	return entry.State == report.Pending && entry.Portal == c.portalAddress &&
+		!c.pollPaused && !c.sessionExpired && c.current != nil && c.current.Token != "" &&
+		entry.Account != "" && entry.ForAccount(c.current.Player) && c.verifiedMatches[entry.MatchID]
 }
 
 type deliveryClient struct {
-	address string
-	portal  Portal
+	address      string
+	portal       Portal
+	stillCurrent func() bool
 	// One instance per synchronous delivery. A persisted 401 belongs to
 	// an earlier attempt and must never invalidate the current login.
 	unauthorized bool
@@ -357,6 +404,11 @@ type deliveryClient struct {
 
 func (d *deliveryClient) Portal() string { return d.address }
 func (d *deliveryClient) PCReport(ctx context.Context, token, matchID string, value w2file.Report) (portal.Receipt, error) {
+	// The ledger write and UI notification may have taken place while
+	// the background account check was receiving a refusal.
+	if !d.stillCurrent() {
+		return portal.Receipt{}, report.ErrPending
+	}
 	receipt, err := d.portal.PCReport(ctx, token, matchID, value)
 	d.unauthorized = unauthorized(err)
 	return receipt, err
@@ -368,59 +420,89 @@ func (d *deliveryClient) conflictHome(ctx context.Context, token string) (portal
 	return home, err
 }
 
+// A deferred report must not occupy the sender while another match is due.
+// One wake-up covers the earliest deadline, even after repeated Home refreshes.
+func (c *Controller) nextReport() string {
+	for {
+		if c.ctx.Err() != nil {
+			return ""
+		}
+		now := c.runtime.now()
+		var next time.Time
+		c.runtime.reportMu.Lock()
+		for id, due := range c.runtime.reportQueued {
+			if !due.After(now) {
+				delete(c.runtime.reportQueued, id)
+				c.runtime.reportRunning[id] = true
+				c.runtime.reportMu.Unlock()
+				return id
+			}
+			if next.IsZero() || due.Before(next) {
+				next = due
+			}
+		}
+		c.runtime.reportMu.Unlock()
+		var timer *time.Timer
+		var due <-chan time.Time
+		if !next.IsZero() {
+			timer = time.NewTimer(next.Sub(now))
+			due = timer.C
+		}
+		select {
+		case <-c.ctx.Done():
+		case <-c.runtime.reportWake:
+		case <-due:
+		}
+		if timer != nil {
+			timer.Stop()
+		}
+	}
+}
+
 func (c *Controller) reportWorker() {
 	defer c.runtime.workerWG.Done()
 	for {
-		select {
-		case <-c.ctx.Done():
+		matchID := c.nextReport()
+		if matchID == "" {
 			return
-		case <-c.runtime.reportWake:
 		}
-		for {
-			c.runtime.reportMu.Lock()
-			matchID := ""
-			for id := range c.runtime.reportQueued {
-				matchID = id
-				break
+		entry, exists := c.runtime.ledger.Entry(matchID)
+		stored, _, ok := c.session()
+		blocked := !ok || !exists
+		client := &deliveryClient{address: c.portalAddress, portal: c.portal, stillCurrent: func() bool {
+			c.mu.RLock()
+			defer c.mu.RUnlock()
+			if !c.belongsToSessionLocked(entry) || *c.current != stored {
+				blocked = true
 			}
-			if matchID != "" {
-				delete(c.runtime.reportQueued, matchID)
-				c.runtime.reportRunning[matchID] = true
+			return !blocked
+		}}
+		deferred := false
+		if client.stillCurrent() {
+			deliverer := report.Deliverer{
+				Account:      stored.Player,
+				ConflictHome: client.conflictHome,
+				StillCurrent: client.stillCurrent,
+				Client:       client, Ledger: c.runtime.ledger,
+				Attempts: c.runtime.deliverTries, Backoff: c.runtime.deliverBackoff, Sleep: c.runtime.deliverSleep,
+				Now: c.runtime.now, Notify: c.reportProgress,
 			}
-			c.runtime.reportMu.Unlock()
-			if matchID == "" {
-				break
-			}
-			entry, exists := c.runtime.ledger.Entry(matchID)
-			stored, _, ok := c.session()
-			client := &deliveryClient{address: c.portalAddress, portal: c.portal}
-			if ok && exists && c.belongsToSession(entry) && entry.ForAccount(stored.Player) {
-				deliverer := report.Deliverer{
-					Account:      stored.Player,
-					ConflictHome: client.conflictHome,
-					StillCurrent: func() bool {
-						current, _, valid := c.session()
-						return valid && current == stored && c.belongsToSession(entry)
-					},
-					Client: client, Ledger: c.runtime.ledger,
-					Attempts: c.runtime.deliverTries, Backoff: c.runtime.deliverBackoff, Sleep: c.runtime.deliverSleep,
-					Now: c.runtime.now, Notify: c.reportProgress,
-				}
-				_, _ = deliverer.Deliver(c.ctx, matchID, stored.Token)
-			}
-			c.runtime.reportMu.Lock()
-			delete(c.runtime.reportRunning, matchID)
-			c.runtime.reportMu.Unlock()
-			if client.unauthorized {
-				// Finish expiring this token before the next queued delivery.
-				// A delayed refusal must not retry using a replacement login.
-				c.expireRuntimeSessionNow(stored.Token)
-				continue
-			}
-			// A login during delivery could not queue the already running ID.
-			if current, _, valid := c.session(); valid && current.Token != stored.Token {
-				c.queueReport(matchID)
-			}
+			result, err := deliverer.Deliver(c.ctx, matchID, stored.Token)
+			deferred = errors.Is(err, report.ErrPending) && !result.RetryAt.IsZero()
+		}
+		c.runtime.reportMu.Lock()
+		delete(c.runtime.reportRunning, matchID)
+		c.runtime.reportMu.Unlock()
+		if client.unauthorized {
+			// Finish expiring this token before the next queued delivery.
+			// A delayed refusal must not retry using a replacement login.
+			c.expireRuntimeSessionNow(stored.Token)
+			continue
+		}
+		// A login or manual verification while this ID was marked running
+		// could not queue it. A still unverified session fails queueReport.
+		if current, _, valid := c.session(); valid && (blocked || deferred || current.Token != stored.Token) {
+			c.queueReport(matchID)
 		}
 	}
 }

@@ -29,7 +29,8 @@ type rematchSource struct {
 type rematchGuard struct {
 	tag       string
 	source    rematchSource
-	bestOf    int // zero for an ordinary invitation, one or three for a linked rematch
+	alias     string // other entry point for the same linked invitation
+	bestOf    int    // zero for an ordinary invitation, one or three for a linked rematch
 	posted    bool
 	receipt   string // authoritative ID from a successful POST
 	recovered string // unique match seen without an authoritative receipt
@@ -42,7 +43,37 @@ var errNoLinkedRematch = errors.New("Dieses Portal unterstützt keine verknüpft
 
 type linkedRematchAPI interface {
 	openSeriesAPI
-	LinkedRematch(context.Context, string, portal.Match, int) (portal.MatchCreated, error)
+	LinkedRematchChecked(context.Context, string, portal.Match, int, func(series, last string) bool) (portal.MatchCreated, error)
+}
+
+// A series may be selected via its first or deciding round. Bind both
+// cards to one attempt once the portal has proved the exact association.
+// Like rematch, this runs synchronously under the command semaphore.
+func (c *Controller) bindRematch(g *rematchGuard, prefix, selected, series, last string) bool {
+	if !matchIDPattern.MatchString(series) || !matchIDPattern.MatchString(last) ||
+		(selected != series && selected != last) {
+		return false
+	}
+	if series == last {
+		return true
+	}
+	other := series
+	if selected == series {
+		other = last
+	}
+	if c.rematches[prefix+other] != nil {
+		return false
+	}
+	g.alias = prefix + other
+	c.rematches[g.alias] = g
+	return true
+}
+
+func (c *Controller) forgetRematch(key string, g *rematchGuard) {
+	delete(c.rematches, key)
+	if g.alias != "" && c.rematches[g.alias] == g {
+		delete(c.rematches, g.alias)
+	}
 }
 
 const checkRematch = "Prüfe die Begegnungen im Portal. Die Revanche lässt sich nicht eindeutig zuordnen. Es wird keine weitere Einladung gesendet."
@@ -179,12 +210,13 @@ func (c *Controller) rematch(oldID string, bestOf int, accountRevision uint64) S
 		}
 		return source, found, invalid
 	}
-	key := strings.ToLower(stored.Player) + "/" + oldID
+	prefix := strings.ToLower(stored.Player) + "/"
+	key := prefix + oldID
 	if c.rematches == nil {
 		c.rematches = make(map[string]*rematchGuard)
 	}
 	guard := c.rematches[key]
-	if guard != nil && guard.bestOf != bestOf {
+	if guard != nil && (guard.bestOf != bestOf || guard.alias == key) {
 		return c.finish("Keine weitere Einladung.", "Prüfe zuerst die bereits gewählte Revanche unter „Begegnungen“.")
 	}
 	prior := guard
@@ -250,10 +282,12 @@ func (c *Controller) rematch(oldID string, bestOf int, accountRevision uint64) S
 		if linked {
 			// Bound the full chain of personal reads and the one reservation.
 			ctx, cancel := context.WithTimeout(c.ctx, 20*time.Second)
-			created, createErr = adapter.LinkedRematch(ctx, stored.Token, original, bestOf)
+			created, createErr = adapter.LinkedRematchChecked(ctx, stored.Token, original, bestOf, func(series, last string) bool {
+				return active() && c.bindRematch(guard, prefix, oldID, series, last)
+			})
 			cancel()
 			if created.ID == "" && errors.Is(createErr, portal.ErrLinkedRematchNotSent) {
-				delete(c.rematches, key)
+				c.forgetRematch(key, guard)
 				if unauthorized(createErr) && active() {
 					return c.finishExpired("Die Portalsitzung ist abgelaufen. Bitte melde dich erneut an.")
 				}
@@ -271,10 +305,10 @@ func (c *Controller) rematch(oldID string, bestOf int, accountRevision uint64) S
 		if created.ID == "" && errors.As(createErr, &api) {
 			switch api.Status {
 			case http.StatusBadRequest, http.StatusForbidden, http.StatusConflict, http.StatusTooManyRequests:
-				delete(c.rematches, key)
+				c.forgetRematch(key, guard)
 				return c.finish("Einladung abgelehnt.", portalError(createErr))
 			case http.StatusUnauthorized:
-				delete(c.rematches, key)
+				c.forgetRematch(key, guard)
 			}
 		}
 		if unauthorized(createErr) && active() {

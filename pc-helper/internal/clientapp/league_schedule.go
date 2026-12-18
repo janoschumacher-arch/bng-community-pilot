@@ -20,6 +20,10 @@ func scheduleAction(action string) string {
 		return "now"
 	case "league-present":
 		return "present"
+	case "league-absence":
+		return "absence"
+	case "league-mediate":
+		return "mediate"
 	}
 	return ""
 }
@@ -32,6 +36,8 @@ type scheduleChoice struct {
 	slots                             [2]int64
 	immediate                         *nowChoice
 	presence                          *presenceChoice
+	absence                           *absenceChoice
+	requestMediation                  *mediationChoice
 }
 
 func newScheduleChoice(a *portal.LeagueAppointment, at int64) *scheduleChoice {
@@ -52,6 +58,13 @@ func (s *scheduleChoice) matchesRequest(action string, first, second int64) bool
 	if s == nil {
 		return false
 	}
+	if s.absence != nil || action == "absence" {
+		return action == "absence" && s.absence != nil && first == 0 && second == 0
+	}
+	if s.requestMediation != nil || action == "mediate" {
+		return action == "mediate" && s.requestMediation != nil && !s.mediation &&
+			s.at == 0 && first == 0 && second == 0
+	}
 	if s.presence != nil || action == "present" {
 		return action == "present" && s.presence != nil && first == 0 && second == 0
 	}
@@ -67,11 +80,17 @@ func (s *scheduleChoice) matchesRequest(action string, first, second int64) bool
 
 func (s *scheduleChoice) confirmed(t *portal.LeaguePersonalTitle, first, second int64) bool {
 	a := t.Appointment
-	if a == nil || t.Phase != "assigned" || !t.Participant || t.UnderReview || t.Alternate || t.Qualifying ||
+	if a == nil || t.Phase != "assigned" || !t.Participant || t.UnderReview != (s.absence != nil) || t.Alternate || t.Qualifying ||
 		t.CanApply || a.When != s.when || a.First != s.first || a.Qualifier != s.qualifier || a.Deadline != s.deadline ||
 		t.DefensePaused || t.VacationUntil != 0 || a.Offer != s.offer || a.Answer != s.answer ||
 		a.Series {
 		return false
+	}
+	if s.absence != nil {
+		return s.confirmedAbsence(a)
+	}
+	if s.requestMediation != nil {
+		return s.confirmedMediation(t)
 	}
 	if s.immediate != nil {
 		return s.confirmedNow(t)

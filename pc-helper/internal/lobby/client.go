@@ -310,7 +310,28 @@ func (c *Client) OpenRoom(ctx context.Context, id int) error {
 		if view.Connection != s.state.Connection || view.RoomID != s.state.RoomID {
 			return ErrStale
 		}
-		return s.openRoom(ctx, id, view.Rooms)
+		return s.openRoom(ctx, id, view.Rooms, "")
+	})
+}
+
+// OpenNamedRoom follows a portal destination on the current connection.
+// Unlike a manual ID selection, even a second locked namesake invalidates it.
+func (c *Client) OpenNamedRoom(ctx context.Context, view Snapshot, id int, name string) error {
+	if id <= 0 || id == view.RoomID || !validName(name) || !view.Connected || view.Connecting ||
+		view.Reconnecting || view.Connection == 0 || view.Published != nil {
+		return ErrStale
+	}
+	target, problem := roomByName(view.Rooms, name)
+	if problem != "" || target.ID != id {
+		return ErrStale
+	}
+	return c.do(ctx, func(ctx context.Context, s *session) error {
+		v := s.state
+		if v.Connection != view.Connection || v.Server != view.Server || v.Nickname != view.Nickname ||
+			v.RoomID != view.RoomID || v.RoomName != view.RoomName || !v.Connected || v.Connecting || v.Reconnecting {
+			return ErrStale
+		}
+		return s.openRoom(ctx, id, v.Rooms, name)
 	})
 }
 

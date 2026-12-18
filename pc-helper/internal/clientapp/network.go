@@ -50,6 +50,12 @@ func (c *Controller) ReleaseLobby() {
 // manual reporting and assignment. Roper guests have no local observer.
 // An empty ID releases the setup on discard or completion.
 func (c *Controller) NetworkPaired(matchID string) error {
+	if matchID != "" {
+		if !c.runtime.handoff.TryLock() {
+			return errReportSlot
+		}
+		defer c.runtime.handoff.Unlock()
+	}
 	c.runtime.mu.Lock()
 	defer c.runtime.mu.Unlock()
 	if matchID != "" && !c.reportSlotAvailableLocked(matchID, "", true) {
@@ -57,6 +63,15 @@ func (c *Controller) NetworkPaired(matchID string) error {
 	}
 	c.runtime.networkPair = matchID
 	return nil
+}
+
+// The final process creation can follow CheckNetworkStart by several
+// seconds. Free games have neither a networkPair nor a result watcher.
+func (c *Controller) BeginNetworkLaunch() (release func(), err error) {
+	if !c.runtime.handoff.TryLock() {
+		return nil, errors.New("Es läuft bereits eine Portalaktion.")
+	}
+	return c.runtime.handoff.Unlock, nil
 }
 
 // NetworkObserving keeps staged files alive even when the session expires

@@ -17,8 +17,8 @@ func waitSeconds(d time.Duration) int {
 	return int((d-1)/time.Second + 1)
 }
 
-// PollHome is a read-only background request. The caller supplies the revision it
-// is still showing. A foreground command cancels the request and always wins.
+// PollHome is read-only, including the first verification after offline restore.
+// A foreground command cancels the request and always wins.
 // The return value is a minimum delay in seconds, zero means normal cadence.
 func (c *Controller) PollHome(revision uint64) int {
 	c.runtime.mu.Lock()
@@ -70,8 +70,10 @@ func (c *Controller) PollHome(revision uint64) int {
 				c.status, c.failure = restoreSuccessStatus, ""
 			}
 			if !reflect.DeepEqual(c.matches, matches) || !slices.Equal(c.opponents, opponents) ||
-				!reflect.DeepEqual(c.ownSeek, own) || !slices.Equal(c.seeking, seeking) || !slices.Equal(c.hosts, hosts) {
-				c.matches, c.opponents, c.ownSeek, c.seeking, c.hosts = matches, opponents, own, seeking, hosts
+				c.ownSeekRevision != home.OwnSeekRevision || !reflect.DeepEqual(c.ownSeek, own) ||
+				!slices.Equal(c.seeking, seeking) || !slices.Equal(c.hosts, hosts) {
+				c.matches, c.opponents, c.seeking, c.hosts = matches, opponents, seeking, hosts
+				c.setOwnSeekLocked(own, home.OwnSeekRevision)
 				changed = true
 			}
 		}

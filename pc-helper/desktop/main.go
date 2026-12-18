@@ -88,13 +88,18 @@ func (b *Bridge) CreateBestOfThree(opponent, mode, server, room string, accountR
 func (b *Bridge) ClaimHost(matchID string) clientapp.Snapshot {
 	return b.controller.ClaimHost(matchID)
 }
+func (b *Bridge) ClaimSeriesHost(id string, accountRevision uint64) clientapp.Snapshot {
+	return b.controller.ClaimSeriesHost(id, accountRevision)
+}
 func (b *Bridge) Decision(matchID, action string) clientapp.Snapshot {
 	return b.controller.Decision(matchID, action)
 }
-func (b *Bridge) StartSeek(mode, server, room string) clientapp.Snapshot {
-	return b.controller.StartSeek(mode, server, room)
+func (b *Bridge) StartSeek(request clientapp.OwnSeekRequest) clientapp.Snapshot {
+	return b.controller.ChangeOwnSeek(request, false)
 }
-func (b *Bridge) StopSeek() clientapp.Snapshot { return b.controller.StopSeek() }
+func (b *Bridge) StopSeek(request clientapp.OwnSeekRequest) clientapp.Snapshot {
+	return b.controller.ChangeOwnSeek(request, true)
+}
 func (b *Bridge) AcceptSeek(host string, seek clientapp.SeekView, allowLegacy bool) clientapp.Snapshot {
 	return b.controller.AcceptSeek(host, seek, allowLegacy)
 }
@@ -186,8 +191,8 @@ func (b *Bridge) shutdown() {
 
 const (
 	livePortalURL = "https://worms2.jajobeja.cloud"
-	pilotVersion  = "0.2.46"
-	pilotBuild    = "P2"
+	pilotVersion  = "0.2.47"
+	pilotBuild    = "P3"
 	pilotTitle    = "BnG Community · Pilot " + pilotVersion + " · " + pilotBuild
 )
 

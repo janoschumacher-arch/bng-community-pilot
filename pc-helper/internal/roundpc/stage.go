@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"bngpilot/pc-helper/internal/dptransport"
+	"bngpilot/pc-helper/internal/gamepath"
 	"bngpilot/pc-helper/internal/w2file"
 )
 
@@ -80,24 +81,83 @@ func checkNetworkFiles(folder string) error {
 	return nil
 }
 
-func copyFile(from, to string) error {
+type profileReader struct {
+	ctx context.Context
+	src io.Reader
+}
+
+func (r profileReader) Read(b []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.src.Read(b)
+}
+
+func copyFile(ctx context.Context, from, to string, buf []byte) error {
+	// The source may have changed since WalkDir yielded it.
+	info, err := os.Lstat(from)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("Verknüpfungen im Spielordner können nicht übernommen werden.")
+	}
 	in, err := os.Open(from)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
+	opened, err := in.Stat()
+	if err != nil || !os.SameFile(info, opened) || opened.Size() != info.Size() {
+		return errors.New("Eine Spieldatei wurde während der Vorbereitung geändert.")
+	}
 	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
 	}
-	_, copyErr := io.Copy(out, in)
+	// Use the worker's buffer, including on platforms where os.File
+	// implements ReaderFrom. Check cancellation between chunks of large files.
+	n, copyErr := io.CopyBuffer(struct{ io.Writer }{out}, profileReader{ctx, in}, buf)
+	if copyErr == nil && n != opened.Size() {
+		copyErr = errors.New("Eine Spieldatei wurde während der Vorbereitung geändert.")
+	}
 	return errors.Join(copyErr, out.Close())
 }
+
+// Limit each preparation to eight file pairs and 1 MiB of copy buffers.
+const profileWorkers = 8
 
 // Copy only engine data and locally installed runtime components. In
 // particular do not copy logs, saved matches, the address book or chat data.
 func copyRuntime(ctx context.Context, source, target string) error {
-	return filepath.WalkDir(source, func(path string, d fs.DirEntry, err error) error {
+	return stageRuntime(ctx, source, target, copyFile)
+}
+
+// Directory creation stays ordered. A rendezvous bounds the number of
+// outstanding files and prevents a worker writing after profile teardown.
+func stageRuntime(parent context.Context, source, target string, copyOne func(context.Context, string, string, []byte) error) error {
+	ctx, cancel := context.WithCancelCause(parent)
+	defer cancel(nil)
+	type job struct{ from, to string }
+	jobs := make(chan job)
+	var workers sync.WaitGroup
+	for i := 0; i < profileWorkers; i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			buf := make([]byte, 128<<10)
+			for file := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				if err := copyOne(ctx, file.from, file.to, buf); err != nil {
+					cancel(err)
+					return
+				}
+			}
+		}()
+	}
+	err := filepath.WalkDir(source, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -112,7 +172,7 @@ func copyRuntime(ctx context.Context, source, target string) error {
 			return errors.New("Ungültiger Spielpfad.")
 		}
 		key := strings.ToLower(filepath.ToSlash(rel))
-		if d.Type()&os.ModeSymlink != 0 {
+		if d.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 			return errors.New("Verknüpfungen im Spielordner können nicht übernommen werden.")
 		}
 		if d.IsDir() {
@@ -137,8 +197,19 @@ func copyRuntime(ctx context.Context, source, target string) error {
 		if !strings.Contains(key, "/") && key != "worms2.exe" && key != "landgen.exe" && key != "language.txt" && !strings.HasSuffix(key, ".ini") && !strings.HasSuffix(key, ".dll") {
 			return nil
 		}
-		return copyFile(path, filepath.Join(target, rel))
+		select {
+		case jobs <- job{path, filepath.Join(target, rel)}:
+			return nil
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		}
 	})
+	if err != nil {
+		cancel(err)
+	}
+	close(jobs)
+	workers.Wait()
+	return context.Cause(ctx)
 }
 
 func relayConfig(server, nick string) ([]byte, error) {
@@ -170,40 +241,78 @@ func western(s string) (string, error) {
 	return string(out), nil
 }
 
-func Prepare(ctx context.Context, folder, parent, server, nick string) (*Profile, error) {
+var ErrProfileCleanup = errors.New("Das private Spielprofil konnte nicht vollständig entfernt werden.")
+
+// Check existing ancestors before creating even the first missing directory.
+// SameFile also spots an installation addressed by its Windows short name.
+func profileRoot(source, parent string) (string, error) {
+	if !gamepath.IsLocal(parent) {
+		return "", errors.New("Ungültiger Arbeitsordner.")
+	}
+	install, err := os.Stat(source)
+	if err != nil {
+		return "", err
+	}
+	parent = filepath.Clean(parent)
+	for path := parent; ; path = filepath.Dir(path) {
+		info, err := os.Lstat(path)
+		if err == nil {
+			if !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+				return "", errors.New("Ungültiger Arbeitsordner.")
+			}
+			if os.SameFile(install, info) {
+				return "", errors.New("Das Rundenprofil darf nicht im Originalspiel liegen.")
+			}
+		} else if !os.IsNotExist(err) {
+			return "", err
+		}
+		if path == filepath.Dir(path) {
+			break
+		}
+	}
+	if err := os.MkdirAll(parent, 0700); err != nil {
+		return "", err
+	}
+	root, err := filepath.EvalSymlinks(parent)
+	if err != nil {
+		return "", err
+	}
+	if rel, e := filepath.Rel(source, root); e == nil && filepath.IsLocal(rel) {
+		return "", errors.New("Das Rundenprofil darf nicht im Originalspiel liegen.")
+	}
+	return root, nil
+}
+
+func Prepare(ctx context.Context, folder, parent, server, nick string) (_ *Profile, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	config, err := relayConfig(server, nick)
 	if err != nil {
 		return nil, err
 	}
+	if !gamepath.IsLocal(folder) {
+		return nil, errors.New("Bitte die lokale Worms-2-Installation auswählen.")
+	}
 	if err = Check(folder); err != nil {
-		return nil, err
-	}
-	if !filepath.IsAbs(parent) {
-		return nil, errors.New("Ungültiger Arbeitsordner.")
-	}
-	if err = os.MkdirAll(parent, 0700); err != nil {
-		return nil, err
-	}
-	root, err := filepath.EvalSymlinks(parent)
-	if err != nil {
 		return nil, err
 	}
 	source, err := filepath.EvalSymlinks(folder)
 	if err != nil {
 		return nil, err
 	}
-	if rel, e := filepath.Rel(source, root); e == nil && filepath.IsLocal(rel) {
-		return nil, errors.New("Das Rundenprofil darf nicht im Originalspiel liegen.")
+	root, err := profileRoot(source, parent)
+	if err != nil {
+		return nil, err
 	}
 	dir, err := os.MkdirTemp(root, "w2-")
 	if err != nil {
 		return nil, err
 	}
 	p := &Profile{dir: dir, parent: root}
-	ok := false
 	defer func() {
-		if !ok {
-			_ = p.Close()
+		if err != nil && p.Close() != nil {
+			err = errors.Join(err, ErrProfileCleanup)
 		}
 	}()
 	if err = copyRuntime(ctx, source, dir); err != nil {
@@ -220,7 +329,9 @@ func Prepare(ctx context.Context, folder, parent, server, nick string) (*Profile
 	if err = Check(dir); err != nil {
 		return nil, err
 	}
-	ok = true
+	if err = ctx.Err(); err != nil {
+		return nil, err
+	}
 	return p, nil
 }
 

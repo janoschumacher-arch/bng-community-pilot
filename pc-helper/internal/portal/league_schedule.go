@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strconv"
 	"time"
@@ -14,6 +15,7 @@ import (
 )
 
 var ErrLeagueScheduleInput = errors.New("Wähle zwei eindeutige Berliner Uhrzeiten an verschiedenen Tagen nach der Antwortfrist und vor der Austragungsfrist.")
+var ErrLeagueMediateEarly = errors.New("Die Terminfindung läuft noch. Beachte die Uhrzeit für die Vermittlung.")
 
 // ScheduleTimes accepts exactly two Berlin wall-clock minutes. System time,
 // the PC's time zone and the portal's display zone do not enter this conversion.
@@ -68,7 +70,7 @@ func (p personalTitleReply) linkSchedule(s *personalSnapshot, token string) {
 	v, o := s.view.Title, p.Own
 	d := v.Appointment
 	if d == nil || v.Phase != "assigned" || !v.Participant || v.Alternate || v.Qualifying ||
-		v.UnderReview || v.DefensePaused || v.VacationUntil != 0 || !idPattern.MatchString(p.Race) ||
+		v.DefensePaused || v.VacationUntil != 0 || !idPattern.MatchString(p.Race) ||
 		o.Available == nil || !*o.Available || o.Allowed == nil || *o.Allowed == s.view.Champion ||
 		o.ReturningTitle == nil || *o.ReturningTitle || o.WaitingForReturn == nil || *o.WaitingForReturn ||
 		o.ProtectedUntil == nil || *o.ProtectedUntil != v.ProtectedUntil || o.ReservedUntil != nil ||
@@ -99,16 +101,26 @@ func (p personalTitleReply) linkSchedule(s *personalSnapshot, token string) {
 		Player: s.profile.Player.ID, A: pair.A, B: pair.B, Holder: holder, Qualifier: d.Qualifier, Reserved: v.IsReserved,
 		When: d.When, Deadline: d.Deadline, Offer: d.Offer, Answer: d.Answer,
 	}
-	canNow, valid := d.readImmediate(id, p.Appointment)
+	// A review may expose the hearing deadline, never a pending instant
+	// agreement. Validate both arrivals without publishing them on this path.
+	immediate := d
+	if v.UnderReview {
+		private := *d
+		immediate = &private
+	}
+	canNow, valid := immediate.readImmediate(id, p.Appointment)
 	if !valid {
 		return
+	}
+	if !d.Series && d.Selected != 0 && !d.Mediation && !immediate.AgreedNow {
+		p.linkAttendance(s, token, id)
+	}
+	if v.UnderReview {
+		return // only the private confirmation above is available during review
 	}
 	s.schedule = id
 	if d.Series || d.Selected != 0 || d.Ready {
 		if d.Selected != 0 && !d.Mediation {
-			if !d.Series && !d.AgreedNow {
-				d.linkPresence(token, id, p.Appointment)
-			}
 			switch {
 			case d.Series && !d.Ready && pair.Series != pair.ID && pair.Series != p.Race:
 				s.series = pair.Series
@@ -139,12 +151,23 @@ func (p personalTitleReply) linkSchedule(s *personalSnapshot, token string) {
 	if canNow {
 		d.NowRef = sign("now", 0)
 	}
+	if !d.Mediation && d.mediate != 0 {
+		d.MediateRef = sign("mediate", 0)
+		d.MediateFrom = d.mediate
+		switch {
+		case d.First && d.OfferedBy == "other" || !d.First && d.OfferedBy == "self":
+			// Either player may ask immediately after B's counteroffer.
+			d.MediateFrom = d.When
+		case !d.First && d.OfferedBy == "":
+			d.MediateFrom = d.Offer
+		}
+	}
 }
 
 // LeagueSchedule accepts a signed choice, never an ID or an arbitrary
 // timestamp for acceptance. The portal alone evaluates its current clock.
 func (c *Client) LeagueSchedule(ctx context.Context, token, account, mode, action, ref, slot1, slot2 string) (*LeaguePersonal, error) {
-	if !ValidTitleRef(ref) || (action != "propose" && action != "accept" && action != "now" && action != "present") ||
+	if !ValidTitleRef(ref) || !slices.Contains([]string{"propose", "accept", "now", "present", "mediate", "absence"}, action) ||
 		action != "propose" && (slot1 != "" || slot2 != "") {
 		return nil, c.protocol("ungültige Terminauswahl")
 	}
@@ -167,6 +190,15 @@ func (c *Client) LeagueSchedule(ctx context.Context, token, account, mode, actio
 	body := map[string]string{"mode": mode, "action": action, "race": id.Race, "duel": id.Duel}
 	var selected int64
 	switch action {
+	case "absence":
+		if before.absence == nil || !hmac.Equal([]byte(d.AbsenceRef), []byte(ref)) {
+			return nil, ErrLeagueTitleChanged
+		}
+		body["appointment"] = strconv.FormatInt(d.Selected, 10)
+	case "mediate":
+		if !hmac.Equal([]byte(d.MediateRef), []byte(ref)) {
+			return nil, ErrLeagueTitleChanged
+		}
 	case "present":
 		if !hmac.Equal([]byte(d.PresentRef), []byte(ref)) {
 			return nil, ErrLeagueTitleChanged
@@ -198,10 +230,17 @@ func (c *Client) LeagueSchedule(ctx context.Context, token, account, mode, actio
 	}
 	after, err := c.postTitle(ctx, token, account, mode, body)
 	if err != nil {
-		if action == "present" && !d.Ready && earlyPresenceRejection(err) {
-			return nil, c.checkEarlyPresence(ctx, token, account, mode, ref)
+		if action == "present" && !d.Ready && scheduleConflict(err, "Der Termin steht noch nicht unmittelbar an.") ||
+			action == "mediate" && scheduleConflict(err, "Die Terminfindung läuft noch.") {
+			return nil, c.checkEarlySchedule(ctx, token, account, mode, action, ref)
 		}
 		return nil, err
+	}
+	if action == "absence" {
+		if !after.confirmsAbsence(before) {
+			return nil, ErrLeagueTitleUnconfirmed
+		}
+		return &after.view, nil
 	}
 	next := after.view.Title.Appointment
 	if after.schedule == nil || *after.schedule != *id || next == nil || next.Series ||
@@ -209,6 +248,11 @@ func (c *Client) LeagueSchedule(ctx context.Context, token, account, mode, actio
 		return nil, ErrLeagueTitleUnconfirmed
 	}
 	switch action {
+	case "mediate":
+		if !next.Mediation || next.Ready || next.mediate != d.mediate || next.First != d.First ||
+			next.OfferedBy != d.OfferedBy || !slices.Equal(next.Slots, d.Slots) {
+			return nil, ErrLeagueTitleUnconfirmed
+		}
 	case "present":
 		if next.PresentAt == 0 || next.PresentRef != "" || next.PresentFrom != d.PresentFrom ||
 			d.Ready && !next.Ready || next.OfferedBy != d.OfferedBy || !slices.Equal(next.Slots, d.Slots) {
@@ -228,4 +272,31 @@ func (c *Client) LeagueSchedule(ctx context.Context, token, account, mode, actio
 		}
 	}
 	return &after.view, nil
+}
+
+func scheduleConflict(err error, message string) bool {
+	var api *APIError
+	return !errors.Is(err, ErrLeagueTitleUnconfirmed) && errors.As(err, &api) &&
+		api.Status == http.StatusConflict && api.Message == message
+}
+
+// title-time uses the same conflict for a closed or changed appointment
+// as for an early request. Read once, never retry the write.
+func (c *Client) checkEarlySchedule(ctx context.Context, token, account, mode, action, ref string) error {
+	s, err := c.readPersonal(ctx, token, account, mode)
+	if err != nil {
+		return err
+	}
+	d := s.view.Title.Appointment
+	if d == nil || d.Ready {
+		return ErrLeagueTitleChanged
+	}
+	if action == "present" && hmac.Equal([]byte(d.PresentRef), []byte(ref)) {
+		return ErrLeaguePresenceEarly
+	}
+	// A counteroffer requires no waiting period, even on the portal.
+	if action == "mediate" && d.MediateFrom > d.When && hmac.Equal([]byte(d.MediateRef), []byte(ref)) {
+		return ErrLeagueMediateEarly
+	}
+	return ErrLeagueTitleChanged
 }

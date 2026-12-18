@@ -1,4 +1,17 @@
-# BnG Community · Pilot 0.2.46 · P2
+# BnG Community · Pilot 0.2.47 · P3
+
+Windows x64 · 18 December 2026 · v0.2.47-community.pilot.3
+
+* Find shared matches from the player list, check league invitations and select a matching offer. Hosting and joining each require an explicit action.
+* Check the score from **Series & rematch** and open the next eligible round from the confirmed result. Use **Open series** to resume after a restart.
+* Ask your opponent to host a league rematch and choose a single game or best-of-three where available.
+* For eligible BnG rounds, a Windows guest can show the Android match code and check the pairing status before joining.
+* In regular Roper games, the host reports the result manually. The guest can confirm directly when the winner agrees and the clocks differ by up to five seconds. Larger differences require a review in **Matches**.
+* Use tournament links to check assigned pairings when the portal offers them.
+
+These features depend on the portal API, account permissions and round state. The Windows pilot is unsigned. A local test does not establish public server availability or compatibility with every installation. Check the [player guide](docs/PLAYER-GUIDE.md) for requirements, profile backup and recovery. Keep the previous verified package until you have checked your settings and pending reports.
+
+## BnG Community · Pilot 0.2.46 · P2
 
 Windows x64 · 17 December 2026 · v0.2.46-community.pilot.2
 
@@ -10,7 +23,7 @@ Windows x64 · 17 December 2026 · v0.2.46-community.pilot.2
 * Help and diagnostics shows the build and a preview of a local support ZIP. You decide whether to save or share it. Five interface languages are available.
 * Updated Go dependencies and added checks for Windows filenames, damaged input, session isolation and diagnostic privacy.
 
-## Limits and recovery
+### P2 limits and recovery
 
 This pilot is unsigned. Public servers, independent-device play and every game modification have not been validated for this candidate. Server availability and account permissions determine which community features work. You need WebView2 and, for games, your own supported Worms 2 Plus, Worm2NAT and DirectPlay. A locally trusted installation is essential.
 

@@ -1,6 +1,6 @@
-# BnG Community · Pilot 0.2.46 · P2
+# BnG Community · Pilot 0.2.47 · P3
 
-Extract the entire Windows x64 ZIP and open the EXE or its adjacent Play shortcut. At startup the client checks https://worms2.jajobeja.cloud and may restore a saved session. Check the address and retry after an outage. No account is created automatically. The client waits for you to join a game lobby.
+Extract the entire Windows x64 ZIP and open the EXE or its adjacent Play shortcut. With automatic portal access enabled, the client checks https://worms2.jajobeja.cloud at startup and may restore a saved session. Check the address and retry after an outage. No account is created automatically. The client waits for you to join a game lobby.
 
 ## Language
 
@@ -49,6 +49,30 @@ Open **Community** and choose **Standings**. Choose **BnG** or **Roper**. **Refr
 For your own account, open **Account**, enter your access code and select **Sign in**. Never paste this code into chat. When available, **League details** opens the table and **My league** shows your own standing. Select **Sign out** to end your session.
 
 Signing out removes the local session. Keep your access code private. A restored login reads your account without resubmitting pending reports. To resume eligible reports for your own verified matches, sign out and sign back in.
+
+## Play a league match
+
+Sign in and use your portal name in the lobby. The portal determines which actions are available for your account, game mode and round. Check the opponent, game name, server and room before accepting an invitation.
+
+1. Open **Matches** to find your invitation. In a supported room you can also select a player to see your shared matches. **Find an opponent** lets you post a request when available. Check the mode and format before posting or accepting.
+2. If you are the PC host, choose **Take over hosting** and verify the confirmation. Use **Open in Network** if the client offers it. Check that your game is selected, then choose **Host game** and your team.
+3. As the guest, wait for the host to pair with the round. Choose **Open in Network** and enter the specified room if necessary. Once the matching offer appears, choose **Select offer**, check the host, then choose **Join** and your team.
+
+### Pair an Android host
+
+For an eligible reserved BnG round, the Windows guest can choose **Show Android match code**. Give the code privately to the intended host for this round only. The host enters it in the Android app with their own sign-in code. Keep both codes out of chat, screenshots and support reports. Once the portal reports **Android paired**, check the game name again before opening the round. If pairing remains pending, check the account and reservation before retrying.
+
+### Confirm the result
+
+Check the winner and duration before you confirm. The Roper host uses **Report result** to submit the winner and time manually. Outside tournaments, the Roper guest can confirm directly in the network result when the winner agrees and the two durations differ by at most five seconds. The host's reported duration counts. If the difference is larger, review the match in **Matches**.
+
+For BnG, use **Compare durations** if offered. Confirm only if you agree with the reported result. If the winner or time is wrong, use **Dispute** where available or ask the organiser to check the round.
+
+### Continue a series or request a rematch
+
+After **Round confirmed**, choose **Series & rematch**. Check the score and the new game name before opening the next round. After restarting the client, **Open series** lists active series for the selected mode. At 1–1 in a best-of-three, continue the existing series to play its deciding game.
+
+For a completed eligible series, check **Rematch format** and choose **League rematch as guest** to invite the other player to host. A rematch starts a new series. For a tournament, use **View tournament** when available and follow the assigned pairing and tournament rules.
 
 ## Help and diagnostics
 

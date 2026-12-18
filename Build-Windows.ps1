@@ -12,7 +12,7 @@ if ($env:OS -ne 'Windows_NT') { throw 'Run this script on Windows.' }
 $core = Join-Path $PSScriptRoot 'pc-helper'
 $desktop = Join-Path $core 'desktop'
 $helper = Join-Path $core 'internal\dptransport\helper\bng-pregame.exe'
-$output = Join-Path $desktop 'build\bin\BnG-Community-Pilot-0.2.46-P2.exe'
+$output = Join-Path $desktop 'build\bin\BnG-Community-Pilot-0.2.47-P3.exe'
 
 function Assert-CommunityExecutable {
     param([string]$File, [int]$Machine, [int]$Magic)
@@ -97,7 +97,7 @@ try {
     Set-Location -LiteralPath $desktop
     & $node scripts/portal-icon.cjs
     if ($LASTEXITCODE -ne 0) { throw 'Could not render the application icon.' }
-    & $wails build -m -nosyncgomod -trimpath -skipbindings -ldflags '-buildid=' -webview2 browser -o BnG-Community-Pilot-0.2.46-P2.exe
+    & $wails build -m -nosyncgomod -trimpath -skipbindings -ldflags '-buildid=' -webview2 browser -o BnG-Community-Pilot-0.2.47-P3.exe
     if ($LASTEXITCODE -ne 0) { throw 'Wails build failed.' }
     Assert-CommunityExecutable -File $output -Machine 0x8664 -Magic 0x020b
     if ((Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash -cne $helperHash) {

@@ -96,13 +96,14 @@ type personalSnapshot struct {
 	race     string
 	holder   int64
 	schedule *scheduleIdentity
+	absence  *absenceSelection
 	series   string
 	result   *titleResultSelection
 }
 
 type personalTitleReply struct {
 	Mode, Phase, Race          string
-	Pair, Appointment          json.RawMessage
+	Pair, Appointment, Cases   json.RawMessage
 	Champion                   json.RawMessage
 	Count, Reserved            *int
 	Opening, Until             *int64

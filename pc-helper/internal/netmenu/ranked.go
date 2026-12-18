@@ -1,6 +1,7 @@
 package netmenu
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"time"
@@ -21,6 +22,22 @@ var (
 type rankedBinding struct {
 	players                   [2]rankedPlayer
 	joined, released, handoff bool
+	launch                    launchCard
+}
+
+// Only the last Home check after TakeRound can bind a card to a result.
+// Keep identity fields by value, without reports, actions or session data.
+type launchCard struct {
+	id, game, mode, server, room string
+	host, guest, role            string
+	appPaired, tournament        bool
+}
+
+func cardIdentity(p clientapp.MatchView) launchCard {
+	return launchCard{
+		id: p.ID, game: p.Game, mode: p.Mode, server: p.Server, room: p.Room,
+		host: p.Host, guest: p.Opponent, role: p.Role, appPaired: p.AppPaired, tournament: p.Tournament,
+	}
 }
 
 type rankedPlayer struct {
@@ -84,11 +101,59 @@ func (a *attempt) bindPlayers(v lobby.Snapshot, waiting bool) error {
 	if pair[0].id == pair[1].id {
 		return errParticipants
 	}
+	// A differently named bystander cannot share a participant's ID.
+	for _, p := range v.Players {
+		if p.ID == pair[0].id && p.Name != pair[0].name ||
+			pair[1].id != 0 && p.ID == pair[1].id && p.Name != pair[1].name {
+			return errParticipants
+		}
+	}
 	a.ranked.players = pair
 	return nil
 }
 
-// ResolveGame has already checked the guest's chosen entry and relay name.
+// The game ID and player ID come from different lobby tables. Even an
+// Android game title must bind to the portal host, never to a player
+// whose alias happens to equal the title. Older callers omit PeerID.
+func (a *attempt) selectRankedGuest(q Command, v lobby.Snapshot) error {
+	if q.PeerID != 0 && q.PeerID != a.ranked.players[0].id {
+		return errParticipants
+	}
+	if q.Protected != (q.Password != "") {
+		return lobby.ErrStale
+	}
+	a.offer = lobby.GameOffer{Server: v.Server, Connection: q.Connection, RoomID: q.RoomID,
+		GameID: q.GameID, Name: q.Title, Protected: q.Protected}
+	return a.checkListedOffer(v, false)
+}
+
+type guestLobby interface {
+	Snapshot() lobby.Snapshot
+	ResolveGame(context.Context, int) (lobby.GameOffer, error)
+}
+
+// Resolve exactly once. For a portal guest the lobby may have changed
+// during Home or installation checks; reject a stale row before any lookup.
+func (a *attempt) resolveGuest(ctx context.Context, c guestLobby, q Command, v lobby.Snapshot) error {
+	if a.match.ID != "" {
+		if err := a.rankedRoom(c.Snapshot()); err != nil {
+			return err
+		}
+	}
+	o, err := c.ResolveGame(ctx, q.GameID)
+	if err != nil {
+		return err
+	}
+	if err := validateOffer(q, o, v, a.match); err != nil {
+		return err
+	}
+	a.offer = o
+	if a.match.ID != "" {
+		return a.rankedRoom(c.Snapshot())
+	}
+	return nil
+}
+
 // A later table must still contain the same offer, not a replacement.
 func (a *attempt) rankedRoom(v lobby.Snapshot) error {
 	if err := a.checkListedOffer(v, false); err != nil {
@@ -122,6 +187,7 @@ func (a *attempt) checkListedOffer(v lobby.Snapshot, acceptHostAlias bool) error
 }
 
 func (a *attempt) checkRanked(home clientapp.Snapshot, v lobby.Snapshot, s pregame.Snapshot, now time.Time) error {
+	a.ranked.launch = launchCard{}
 	p, err := paired(home, v, a.match.ID, a.hosting, now)
 	if err != nil {
 		return err
@@ -143,6 +209,8 @@ func (a *attempt) checkRanked(home clientapp.Snapshot, v lobby.Snapshot, s prega
 			return err
 		}
 		a.ranked.joined = true
+	} else if a.ranked.joined && a.ranked.released {
+		a.ranked.launch = cardIdentity(p)
 	}
 	return nil
 }

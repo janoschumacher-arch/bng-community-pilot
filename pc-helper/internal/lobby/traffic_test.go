@@ -137,6 +137,7 @@ func TestTrafficRoomSwitchAndServerScope(t *testing.T) {
 				must(t, <-done)
 			}
 			trafficRefused(t, c, c.OpenRoom(ctx, 20), tooManyActions)
+			trafficRefused(t, c, c.OpenNamedRoom(ctx, c.Snapshot(), 20, "Raum"), tooManyActions)
 			trafficRefused(t, c, c.LeaveRoom(ctx), tooManyActions)
 			must(t, c.Disconnect(ctx))
 			at(5 * time.Second)

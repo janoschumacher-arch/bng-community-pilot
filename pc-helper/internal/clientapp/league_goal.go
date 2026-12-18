@@ -78,7 +78,7 @@ func (c *Controller) changePersonalLeague(r portal.CommunityRequest) CommunityRe
 		if schedule != "" {
 			choice = item.schedule
 			if !choice.matchesRequest(schedule, first, second) {
-				if schedule == "now" || schedule == "present" {
+				if schedule == "now" || schedule == "present" || schedule == "mediate" || schedule == "absence" {
 					return fail(changed)
 				}
 				return fail(input)
@@ -101,8 +101,10 @@ func (c *Controller) changePersonalLeague(r portal.CommunityRequest) CommunityRe
 		return fail(changed)
 	case schedule == "present" && errors.Is(err, portal.ErrLeaguePresenceEarly):
 		return fail("Es ist noch zu früh für die Anwesenheitsmeldung. Aktualisiere den Termin und versuche es ab der angezeigten Zeit erneut.")
+	case schedule == "mediate" && errors.Is(err, portal.ErrLeagueMediateEarly):
+		return fail(portal.ErrLeagueMediateEarly.Error())
 	case errors.Is(err, portal.ErrLeagueScheduleInput):
-		if schedule == "now" || schedule == "present" {
+		if schedule == "now" || schedule == "present" || schedule == "mediate" || schedule == "absence" {
 			return fail(changed)
 		}
 		return fail(input)
@@ -116,6 +118,10 @@ func (c *Controller) changePersonalLeague(r portal.CommunityRequest) CommunityRe
 	message := titleConfirmation(r.Action)
 	if choice != nil {
 		switch {
+		case schedule == "absence":
+			message = "Das Nichterscheinen wird geprüft."
+		case schedule == "mediate":
+			message = "Die Vermittlung wurde angefragt."
 		case schedule == "present":
 			message = "Deine Anwesenheit ist erfasst."
 		case schedule == "now":

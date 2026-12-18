@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -31,13 +32,15 @@ const (
 // Home is the answer of GET /api/client/home. Lists required by the contract
 // remain non-nil, including when empty; OwnSeek is nil when there is no search.
 type Home struct {
-	Player    string   `json:"player"`
-	ClientAPI int      `json:"clientApi"`
-	Matches   []Match  `json:"matches"`
-	Opponents []string `json:"opponents"`
-	OwnSeek   *Seek    `json:"ownSeek"`
-	Seeking   []Seek   `json:"seeking"`
-	Hosts     []Host   `json:"hosts"`
+	Player          string   `json:"player"`
+	ClientAPI       int      `json:"clientApi"`
+	Matches         []Match  `json:"matches"`
+	Opponents       []string `json:"opponents"`
+	OwnSeek         *Seek    `json:"ownSeek"`
+	OwnSeekRevision string   `json:"ownSeekRevision,omitempty"`
+	OwnSeekChange   string   `json:"ownSeekChange,omitempty"`
+	Seeking         []Seek   `json:"seeking"`
+	Hosts           []Host   `json:"hosts"`
 
 	present map[string]struct{}
 }
@@ -123,6 +126,7 @@ type SeekRequest struct {
 	Mode   string `json:"mode"`
 	Server string `json:"server"`
 	Room   string `json:"room"`
+	BestOf int    `json:"bestOf,omitempty"` // Zero retains the original v1 request.
 }
 
 // MatchCreated identifies a match created directly or by accepting a search.
@@ -189,15 +193,13 @@ func validateHome(home Home) error {
 			return err
 		}
 	}
-	if home.OwnSeek != nil {
-		if err := validateSeek(*home.OwnSeek, false); err != nil {
-			return fmt.Errorf("die eigene Suche ist ungültig: %w", err)
-		}
-	}
 	for _, seek := range home.Seeking {
 		if err := validateSeek(seek, true); err != nil {
 			return fmt.Errorf("eine öffentliche Suche ist ungültig: %w", err)
 		}
+	}
+	if !home.ValidOwnSeek() {
+		return errors.New("die eigene Suche ist ungültig oder widerspricht der öffentlichen Übersicht")
 	}
 	for _, host := range home.Hosts {
 		if !idPattern.MatchString(host.ID) || host.Android == "" || host.Server == "" || host.Room == "" ||
@@ -251,9 +253,53 @@ func hasJSONFields(present map[string]struct{}, required []string) bool {
 	return true
 }
 
+// ValidOwnSeek checks the authenticated search against its optional public
+// counterpart. Older portals omit the player's public row or the format.
+// Checked describes acceptance support and need not appear in ownSeek.
+func (h Home) ValidOwnSeek() bool {
+	if !h.validSeekRevision() {
+		return false
+	}
+	own := h.OwnSeek
+	var player int64
+	if own != nil {
+		if h.Player == "" || validateSeek(*own, false) != nil || own.Player < 0 ||
+			own.Name != "" && !strings.EqualFold(own.Name, h.Player) {
+			return false
+		}
+		player = own.Player
+	}
+	found := false
+	for _, s := range h.Seeking {
+		if !strings.EqualFold(s.Name, h.Player) {
+			continue
+		}
+		if own == nil || found || validateSeek(s, true) != nil || player != 0 && player != s.Player ||
+			s.Mode != own.Mode || s.Server != own.Server || s.Room != own.Room || s.Renewed != own.Renewed ||
+			s.BestOf != 0 && own.BestOf != 0 && s.BestOf != own.BestOf {
+			return false
+		}
+		player, found = s.Player, true
+	}
+	// A hostile or stale response may assign the same player number to a
+	// second name, including in an earlier row.
+	if player != 0 {
+		for _, s := range h.Seeking {
+			if s.Player == player && !strings.EqualFold(s.Name, h.Player) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func validSeekFormat(bestOf int) bool {
+	return bestOf == 0 || bestOf == 1 || bestOf == 3
+}
+
 func validateSeek(seek Seek, public bool) error {
 	if seek.Mode == "" || seek.Server == "" || seek.Room == "" || seek.Renewed <= 0 ||
-		(seek.BestOf != 0 && seek.BestOf != 1 && seek.BestOf != 3) ||
+		!validSeekFormat(seek.BestOf) ||
 		(public && (seek.Player <= 0 || seek.Name == "")) {
 		return errors.New("fehlende oder ungültige Felder")
 	}
@@ -339,8 +385,15 @@ func (c *Client) Decision(ctx context.Context, token, matchID, action string) (R
 	return receipt, nil
 }
 
-// Seek starts or renews the player's lobby search.
+// Seek submits one search. The status receipt does not prove the format:
+// an older portal may ignore bestOf. Never resend or stop on that basis.
 func (c *Client) Seek(ctx context.Context, token string, request SeekRequest) (Receipt, error) {
+	if !validSeekFormat(request.BestOf) {
+		return Receipt{}, c.protocol("ungültiges Format der Gegnersuche")
+	}
+	if request.BestOf != 0 && (token == "" || strings.ContainsAny(token, " \r\n\t") || !request.validTerms()) {
+		return Receipt{}, c.protocol("ungültige Angaben zur Gegnersuche")
+	}
 	receipt := Receipt{}
 	if err := c.call(ctx, http.MethodPost, "/api/client/seek", token, request, &receipt); err != nil {
 		return Receipt{}, err

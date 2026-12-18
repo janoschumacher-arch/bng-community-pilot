@@ -4,6 +4,7 @@ import (
 	"os"
 	"testing"
 
+	"bngpilot/pc-helper/internal/clientapp"
 	"bngpilot/pc-helper/internal/portal"
 	"github.com/wailsapp/wails/v2/pkg/options"
 )
@@ -40,6 +41,17 @@ func TestPilotContract(t *testing.T) {
 				s = b.Login(code)
 				if !s.Auth.SignedIn || s.Error != "" {
 					t.Fatal("sign in")
+				}
+				// Exercise the same typed requests that the two Wails buttons send.
+				s = b.StartSeek(clientapp.OwnSeekRequest{Mode: "bng", Server: "FRAG_NET", Room: "Cups1", BestOf: 1,
+					AccountRevision: s.Auth.AccountRevision, OwnSeekRevision: s.OwnSeekRevision})
+				if s.Error != "" || s.OwnSeek == nil || s.OwnSeek.Room != "Cups1" || s.OwnSeek.Mode != "bng" {
+					t.Fatal("start own search")
+				}
+				s = b.StopSeek(clientapp.OwnSeekRequest{Previous: s.OwnSeek, AccountRevision: s.Auth.AccountRevision,
+					OwnSeekRevision: s.OwnSeekRevision})
+				if s.Error != "" || s.OwnSeek != nil {
+					t.Fatal("withdraw own search")
 				}
 			case 1:
 				if s = b.Logout(); s.Error != "" || s.Auth.SignedIn {

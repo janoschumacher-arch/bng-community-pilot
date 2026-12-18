@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strings"
 )
 
 // ReportAssignment is local to the Wails bridge. It is checked against both
@@ -42,6 +43,8 @@ type CommunityRequest struct {
 	Winner          string            `json:"winner"`
 	Seconds         int               `json:"seconds"`
 	Score           string            `json:"score"`
+	Scoring         string            `json:"scoring,omitempty"`
+	BestOf          int               `json:"bestOf,omitempty"`
 	Page            int               `json:"page"`
 	Days            int               `json:"days,omitempty"`
 	Text            string            `json:"text"`
@@ -124,6 +127,7 @@ type Tournament struct {
 	Actions   []string  `json:"actions"`
 	Players   []string  `json:"players"`
 	Pairs     []Pairing `json:"pairs"`
+	Cup       *Cup      `json:"cup,omitempty"`
 }
 
 type RoomGame struct {
@@ -167,6 +171,11 @@ type TitleMatch struct {
 // Only a single direct response to explicit registration or a pairing-code
 // request may carry Code. Neither snapshots nor background events do.
 type CommunityData struct {
+	CanCancelPaired   bool               `json:"canCancelPaired,omitempty"`
+	InterruptPlan     *InterruptPlan     `json:"interruptPlan,omitempty"`
+	Interruption      *Interruption      `json:"interruption,omitempty"`
+	PausedSeries      []PausedSeries     `json:"pausedSeries,omitzero"` // Keep [] for a successful empty read.
+	ResumedSeries     *PausedSeries      `json:"resumedSeries,omitempty"`
 	TitleSetup        *TitleSetup        `json:"titleSetup,omitempty"`
 	TitleMatch        *TitleMatch        `json:"titleMatch,omitempty"`
 	LeagueTable       *LeagueTable       `json:"leagueTable,omitempty"`
@@ -176,6 +185,11 @@ type CommunityData struct {
 	LeagueGame        *LeagueGameDetail  `json:"leagueGame,omitempty"`
 	LeagueTitleResult *LeagueTitleResult `json:"leagueTitleResult,omitempty"`
 	Series            *SeriesView        `json:"series,omitempty"`
+	OpenSeries        []SeriesView       `json:"openSeries,omitempty"`
+	OpenCupSeries     []CupSeriesView    `json:"openCupSeries,omitempty"`
+	PreviousRound     bool               `json:"previousRound,omitempty"`
+	NextRoundReady    bool               `json:"nextRoundReady,omitempty"`
+	LastRoundRematch  bool               `json:"lastRoundRematch,omitempty"`
 	Version           int                `json:"communityApi"`
 	Action            string             `json:"action"`
 	ID                string             `json:"id,omitempty"`
@@ -185,6 +199,8 @@ type CommunityData struct {
 	Rules             *LeagueRules       `json:"rules,omitempty"`
 	Latest            []PublicResult     `json:"latest,omitempty"`
 	Tournaments       []Tournament       `json:"tournaments,omitempty"`
+	CupSetup          *CupSetup          `json:"cupSetup,omitempty"`
+	Cup               *Cup               `json:"cup,omitempty"`
 	More              bool               `json:"more"`
 	Tournament        *Tournament        `json:"tournament,omitempty"`
 	TournamentID      string             `json:"tournamentId,omitempty"`
@@ -203,12 +219,17 @@ func (r CommunityRequest) Public() bool {
 }
 
 func (r CommunityRequest) Valid() bool {
+	if r.Action != "create-cup" && (r.Scoring != "" || r.BestOf != 0) {
+		return false
+	}
 	if r.Slot1 != "" || r.Slot2 != "" || r.Ref != "" || r.Days != 0 || r.AccountRevision != 0 || r.AvatarAccount != "" || r.Assignment != nil || r.Page < 0 || r.Page > 1000000 {
 		return false
 	}
 	switch r.Action {
-	case "capabilities", "profile", "rooms", "tournaments", "logout", "logout-others", "settings":
+	case "capabilities", "rooms", "tournaments", "logout", "logout-others", "settings":
 		return true
+	case "profile":
+		return profileName(r.Name)
 	case "register":
 		return r.Name != ""
 	case "chat":
@@ -217,6 +238,8 @@ func (r CommunityRequest) Valid() bool {
 		return r.Mode == "bng" || r.Mode == "roper"
 	case "create":
 		return r.Name != "" && r.Server != "" && r.Room != "" && (r.Mode == "bng" || r.Mode == "roper")
+	case "create-cup":
+		return r.validCup()
 	case "match", "pair-code", "end", "tournament", "start", "leave", "join", "withdraw":
 		return idPattern.MatchString(r.ID)
 	case "reopen":
@@ -296,7 +319,12 @@ func (c *Client) Community(ctx context.Context, token string, r CommunityRequest
 	if r.Action == "register" || r.Action == "capabilities" {
 		token = ""
 	}
-	if err := c.call(ctx, http.MethodPost, "/api/client/community", token, r, &d); err != nil {
+	var body any = r
+	if r.Action == "create-cup" {
+		body = r.cupBody()
+	}
+	answer := communityAnswer{CommunityData: &d}
+	if err := c.call(ctx, http.MethodPost, "/api/client/community", token, body, &answer); err != nil {
 		// Older servers either require a session before dispatching unknown
 		// /api/client POSTs or answer 404. This probe never sends a token.
 		var api *APIError
@@ -317,21 +345,29 @@ func (c *Client) Community(ctx context.Context, token string, r CommunityRequest
 			(d.TournamentID == "" || idPattern.MatchString(d.TournamentID))
 	case "create":
 		valid = idPattern.MatchString(d.ID)
+	case "create-cup":
+		valid = idPattern.MatchString(d.ID)
 	case "tournament":
 		valid = d.Tournament != nil && d.Tournament.ID == r.ID && d.Tournament.Pairs != nil && d.Tournament.Players != nil
 	case "tournaments":
 		valid = d.Tournaments != nil
 	case "profile":
-		valid = d.Profile != nil && d.Profile.Name != "" && d.Profile.Ratings != nil && d.Profile.History != nil
+		// The portal looks up ASCII names case-insensitively and returns the registered spelling.
+		valid = d.Profile != nil && profileName(d.Profile.Name) && strings.EqualFold(d.Profile.Name, r.Name) &&
+			d.Profile.Ratings != nil && d.Profile.History != nil
 	case "rooms":
 		valid = d.Rooms != nil
 	}
-	if !valid || d.Action != r.Action || d.Version != 1 || (d.Code != "" && r.Action != "register" && r.Action != "pair-code") {
+	if !valid || d.Action != r.Action || d.Version != 1 || (d.Code != "" && r.Action != "register" && r.Action != "pair-code") ||
+		!answer.readCup(r, token != "") {
 		return CommunityData{}, c.protocol("ungültige Community-Antwort")
 	}
 	// Only the dedicated authenticated reads can supply these fields.
 	d.LeagueTable, d.LeagueProfile, d.LeagueRecords, d.LeaguePersonal, d.LeagueGame = nil, nil, nil, nil, nil
 	d.TitleSetup, d.TitleMatch, d.Series, d.LeagueTitleResult = nil, nil, nil, nil
+	d.OpenSeries, d.OpenCupSeries, d.PausedSeries, d.ResumedSeries = nil, nil, nil, nil
+	d.InterruptPlan, d.Interruption = nil, nil
+	d.CanCancelPaired, d.LastRoundRematch, d.PreviousRound, d.NextRoundReady = false, false, false, false
 	return d, nil
 }
 

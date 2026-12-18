@@ -22,6 +22,9 @@ server.listen(0,"127.0.0.1",async()=>{
  const result=await new Promise(resolve=>spawn("go",["test","-count=1","-run","^TestPilotContract$","-v","."],{stdio:"inherit",env:{...env,BNG_CONTRACT_CODE:accessCode,BNG_COMMUNITY_PORT:port}}).once("exit",resolve));
  console.log("Route sequence",observed);
  assert.equal(result,0);
- assert.deepEqual(observed,["GET /api/health","POST /api/client/community","POST /api/token","GET /api/client/home","GET /api/health","GET /api/client/home","GET /api/health"]);
+ assert.deepEqual(observed,["GET /api/health","POST /api/client/community","POST /api/token","GET /api/client/home",
+   "GET /api/client/home","POST /api/client/seek","GET /api/client/home",
+   "GET /api/client/home","POST /api/client/seek/stop","GET /api/client/home",
+   "GET /api/health","GET /api/client/home","GET /api/health"]);
  }finally{server.close(()=>store.close());}
 });

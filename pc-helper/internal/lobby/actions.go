@@ -156,14 +156,21 @@ func (s *session) refresh(ctx context.Context) error {
 	return s.contents(ctx)
 }
 
-func (s *session) openRoom(ctx context.Context, id int, rooms []Entry) error {
+func (s *session) openRoom(ctx context.Context, id int, rooms []Entry, name string) error {
 	if id != 0 && id == s.state.RoomID {
 		if err := s.reserveRoomAction(); err != nil {
 			return err
 		}
 		return s.refresh(ctx)
 	}
-	selected, ok := find(rooms, id)
+	lookup := func(list []Entry) (Entry, bool) {
+		if name == "" {
+			return find(list, id)
+		}
+		r, problem := roomByName(list, name)
+		return r, problem == "" && r.ID == id
+	}
+	selected, ok := lookup(rooms)
 	if !ok {
 		return ErrStale
 	}
@@ -184,18 +191,24 @@ func (s *session) openRoom(ctx context.Context, id int, rooms []Entry) error {
 	if err := s.rooms(ctx); err != nil {
 		return err
 	}
-	current, ok := find(s.state.Rooms, id)
+	current, ok := lookup(s.state.Rooms)
 	if s.roomDirty || !ok || current != selected {
 		return ErrStale
 	}
+	switching := s.state.RoomID != 0
 	if err := s.leave(ctx); err != nil {
 		return err
 	}
 	// The target might have changed while awaiting the leave reply.
-	if err := s.confirmRooms(ctx); err != nil {
+	// A namesake can appear without invalidating the selected numeric ID.
+	if switching && name != "" {
+		if err := s.rooms(ctx); err != nil {
+			return err
+		}
+	} else if err := s.confirmRooms(ctx); err != nil {
 		return err
 	}
-	if target, ok := find(s.state.Rooms, id); !ok || target != selected {
+	if target, ok := lookup(s.state.Rooms); s.roomDirty || !ok || target != selected {
 		return ErrStale
 	}
 	return s.joinAndRefresh(ctx, id, current.Name)

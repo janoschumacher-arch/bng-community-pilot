@@ -140,19 +140,26 @@ main.wrap { position: relative; z-index: 2; }
 .field input, .field select { min-height: 2.9rem; }
 .field select { width: 100%; padding: .65rem .75rem; color: var(--ink); background: var(--paper-hi); border: var(--line) solid var(--ink); border-radius: var(--r-btn-a); font: inherit; font-weight: 750; }
 .field input:disabled, .field select:disabled { opacity: .6; cursor: wait; }
-#create-form { row-gap: var(--s-3); }
-#create-form select {
+#create-form, #seek-form { row-gap: var(--s-3); }
+#create-form select, #seek-form select, .community-series .field select, #series-review .field select {
   padding-right: 2rem;
   background: var(--paper-hi) url("assets/icon-chevron.svg") no-repeat right .55rem center / 1rem;
 }
 #create-format:disabled { cursor: default; opacity: .85; }
+#own-seek-summary, .own-seek-note { overflow-wrap: anywhere; }
+#seek-panel .btn { white-space: normal; max-width: 100%; }
+.own-seek-note {
+  background: var(--cheese-hi); border-radius: var(--r-btn-a);
+  padding: .55rem .75rem; margin: var(--s-2) 0 var(--s-3); font-weight: 800;
+}
+.own-seek-note p { margin: 0 0 var(--s-2); }
+.own-seek-note .actions { margin: 0; }
 @media (min-width: 660px) and (max-width: 799px) {
-  #create-form { grid-template-columns: minmax(0, 1fr); }
+  #create-form, #seek-form { grid-template-columns: minmax(0, 1fr); }
 }
 
 .badge--action { color: var(--ink); background: var(--cheese); border-color: var(--ink); }
 .match-card--action { border: 4px solid var(--red-deep); box-shadow: 7px 8px 0 rgb(124 42 27 / .35); }
-.match-card--action::before { content: "Deine Entscheidung oder Host-Übernahme ist möglich"; display: block; margin: calc(-1 * var(--s-2)) 0 var(--s-3); color: var(--red-deep); font-size: .85rem; font-weight: 900; }
 .match-actions { margin-top: var(--s-4); padding-top: var(--s-4); border-top: var(--line) dashed rgb(36 21 9 / .3); }
 .report-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-3); margin-top: var(--s-4); }
 .report-card { padding: var(--s-3); background: var(--paper-deep); border: var(--line) solid var(--ink-soft); border-radius: var(--r-btn-a); }
@@ -160,9 +167,13 @@ main.wrap { position: relative; z-index: 2; }
 .report-card h4 { font-size: .8rem; letter-spacing: .05em; text-transform: uppercase; }
 .report-card p { margin-top: var(--s-2); font-weight: 900; }
 .report-delta { grid-column:1 / -1; font-weight:800; }
+.guest-review { border-inline-start: 4px solid var(--paper-deep); padding-inline-start: var(--s-3); }
+.guest-review p { margin: 0; }
+.guest-review--warning { border-color: var(--red-deep); }
+.guest-review--warning p + p { color: var(--red-deep); }
 .host-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-3); margin-top: var(--s-3); }
 .runtime-status, .runtime-result, .runtime-report { margin-top: var(--s-4); font-weight: 800; }
-.runtime-report { display: block; margin-top: var(--s-2); color: var(--green-ink); }
+.runtime-report { display: block; margin-top: var(--s-2); color: var(--green-ink); text-wrap: balance; }
 .runtime-error { margin-top: var(--s-4); padding: var(--s-3); color: var(--red-deep); background: #f9d4cd; border: var(--line) solid var(--red-deep); border-radius: var(--r-btn-a); font-weight: 800; }
 .observation-timeline { display: grid; gap: var(--s-2); margin: var(--s-4) 0; padding-left: 1.5rem; }
 .observation-timeline li { padding-left: var(--s-1); }
@@ -177,13 +188,43 @@ main.wrap { position: relative; z-index: 2; }
 .lobby-card__body p { margin-top: var(--s-2); font-weight: 800; overflow-wrap: anywhere; }
 .lobby-card__body small { display: block; margin-top: var(--s-2); color: var(--ink-soft); font-weight: 700; }
 .lobby-card .btn { flex: none; }
-#seek-review {
+#seek-review, #series-review, #open-series-review, #net-peer-dialog, #net-own-dialog, #net-times-dialog {
   position: fixed; inset: 0; margin: auto; width: min(30rem, calc(100% - 28px));
   max-height: calc(100dvh - 28px); overflow: auto; overflow-wrap: anywhere;
   font-weight: 700; line-height: 1.4;
 }
-#seek-review[open] { display: grid; grid-template-columns: minmax(0,1fr); gap: .8rem; }
-#seek-review::backdrop { background: rgb(28 15 3 / .62); }
+:is(#seek-review, #series-review, #open-series-review, #net-peer-dialog, #net-own-dialog, #net-times-dialog)[open] { display: grid; grid-template-columns: minmax(0,1fr); gap: .8rem; }
+:is(#seek-review, #series-review, #open-series-review, #net-peer-dialog, #net-own-dialog, #net-times-dialog)::backdrop { background: rgb(28 15 3 / .62); }
+:is(#net-own-dialog, #net-times-dialog) .pane__head { flex-wrap:wrap; gap:.6rem; }
+:is(#net-own-dialog, #net-times-dialog) .btn { min-width:0; max-width:100%; white-space:normal; }
+#net-times-dialog .net-times-rows { display:grid; gap:.3rem; padding:.7rem; background:var(--paper-hi); border-radius:var(--r-btn-a); font-variant-numeric:tabular-nums; }
+#net-times-summary { border-left:4px solid var(--red); padding-left:.65rem; }
+#net-own-dialog .field, #net-own-dialog select { min-width:0; width:100%; }
+#net-own-place { font-weight:900; }
+#net-own-help { color:var(--ink-soft); }
+#net-own-previous { padding:.6rem .8rem; background:var(--paper-hi); border-left:4px solid var(--green-ink); }
+:is(#series-review, #open-series-review, #net-peer-dialog) .pane__head { gap:.6rem; flex-wrap:wrap; }
+#open-series { min-height:32px; padding-inline:6px; }
+#open-series-review, #net-peer-dialog { width:min(34rem, calc(100% - 28px)); }
+:is(#open-series-review, #net-peer-dialog) .btn { min-width:0; white-space:normal; max-width:100%; }
+.series-modes { display:flex; flex-wrap:wrap; gap:.6rem; }
+.series-modes .btn { flex:1; padding:.4em .75em; font-size:.95rem; }
+.series-modes .btn[aria-pressed="true"] { background:var(--cheese); color:var(--ink); }
+#open-series-reload { flex:0 0 auto; }
+#open-series-list, #net-peer-list { display:grid; gap:.8rem; min-width:0; grid-template-columns:minmax(0,1fr); }
+.open-series-card { display:grid; gap:.35rem; padding:.85rem; background:var(--paper-hi); border:var(--line) solid var(--ink); border-radius:var(--r-btn-a); }
+.open-series-card .series-info { display:flex; justify-content:space-between; align-items:center; gap:.4rem; flex-wrap:wrap; }
+.open-series-score { color:var(--green-ink); font-size:1.25rem; font-weight:900; font-variant-numeric:tabular-nums; }
+.open-series-card .meta { font-size:.94rem; color:var(--ink-soft); }
+.series-actions { display:flex; flex-wrap:wrap; gap:.65rem; margin-top:.35rem; }
+.series-actions .btn { flex:1 1 11rem; padding-inline:.5rem; }
+#series-review #series-place { color:var(--ink-soft); font-size:.93rem; }
+#series-review .community-series-out { display:grid; min-width:0; gap:.6rem; }
+#series-review .community-series-out > strong { color:var(--green-ink); font-size:1.1rem; }
+#series-review .community-series-out > p { background:var(--paper-hi); padding:.65rem .8rem; border-radius:var(--r-btn-a); font-variant-numeric:tabular-nums; }
+#series-review .actions { display:grid; gap:.75rem; margin:0; }
+#series-review .btn { min-width:0; max-width:100%; white-space:normal; }
+#series-review .meta { font-size:.9rem; }
 #seek-question { text-transform: none; font: 400 1.65rem/1.2 var(--font-display); text-wrap: balance; }
 #seek-place { margin-top: -.4rem; color: var(--ink-soft); font-weight: 800; }
 #seek-condition, #seek-updated { padding: .55rem .7rem; border-radius: var(--r-btn-a); background: var(--sky-tint); }
@@ -301,15 +342,14 @@ html:not([lang=de]) :is(.pane__head, .net-line, .statusbar__line) { flex-wrap: w
 html:not([lang=de]) :is(.btn, .nav__link, .net-link, .tape) { white-space: normal; overflow-wrap: anywhere; }
 html:not([lang=de]) :is(.net-welcome, .net-board, .community, .lobby-card, .match-card) { overflow-wrap: anywhere; }
 
-:lang(de):root { --room-empty: "Hier erscheinen die Nachrichten aus deinem Raum."; --private-empty: "Hier erscheinen eure Privatnachrichten."; --party-empty: "Hier erscheinen die Nachrichten zur Partie."; --decision-ready: "Deine Entscheidung oder Host-Übernahme ist möglich"; --record-label: "S / R / N"; --activity-label: "Aktivität"; --rivals-label: "Gegner"; }
-:lang(en):root { --room-empty: "Room messages appear here."; --private-empty: "Your private messages appear here."; --party-empty: "Game messages appear here."; --decision-ready: "You can decide or take over hosting"; --record-label: "W / D / L"; --activity-label: "Activity"; --rivals-label: "Opponents"; }
-:lang(pl):root { --room-empty: "Tutaj pojawią się wiadomości z pokoju."; --private-empty: "Tutaj pojawią się wiadomości prywatne."; --party-empty: "Tutaj pojawią się wiadomości z gry."; --decision-ready: "Możesz podjąć decyzję lub przejąć rolę gospodarza"; --record-label: "W / R / P"; --activity-label: "Aktywność"; --rivals-label: "Przeciwnicy"; }
-:lang(es):root { --room-empty: "Aquí verás los mensajes de tu sala."; --private-empty: "Aquí verás tus mensajes privados."; --party-empty: "Aquí verás los mensajes de la partida."; --decision-ready: "Puedes decidir o asumir el rol de anfitrión"; --record-label: "V / E / D"; --activity-label: "Actividad"; --rivals-label: "Rivales"; }
-:lang(fr):root { --room-empty: "Les messages du salon apparaissent ici."; --private-empty: "Les messages privés apparaissent ici."; --party-empty: "Les messages de partie apparaissent ici."; --decision-ready: "Tu peux décider ou devenir hôte"; --record-label: "V / N / D"; --activity-label: "Activité"; --rivals-label: "Adversaires"; }
+:lang(de):root { --room-empty: "Hier erscheinen die Nachrichten aus deinem Raum."; --private-empty: "Hier erscheinen eure Privatnachrichten."; --party-empty: "Hier erscheinen die Nachrichten zur Partie."; --record-label: "S / R / N"; --activity-label: "Aktivität"; --rivals-label: "Gegner"; }
+:lang(en):root { --room-empty: "Room messages appear here."; --private-empty: "Your private messages appear here."; --party-empty: "Game messages appear here."; --record-label: "W / D / L"; --activity-label: "Activity"; --rivals-label: "Opponents"; }
+:lang(pl):root { --room-empty: "Tutaj pojawią się wiadomości z pokoju."; --private-empty: "Tutaj pojawią się wiadomości prywatne."; --party-empty: "Tutaj pojawią się wiadomości z gry."; --record-label: "W / R / P"; --activity-label: "Aktywność"; --rivals-label: "Przeciwnicy"; }
+:lang(es):root { --room-empty: "Aquí verás los mensajes de tu sala."; --private-empty: "Aquí verás tus mensajes privados."; --party-empty: "Aquí verás los mensajes de la partida."; --record-label: "V / E / D"; --activity-label: "Actividad"; --rivals-label: "Rivales"; }
+:lang(fr):root { --room-empty: "Les messages du salon apparaissent ici."; --private-empty: "Les messages privés apparaissent ici."; --party-empty: "Les messages de partie apparaissent ici."; --record-label: "V / N / D"; --activity-label: "Activité"; --rivals-label: "Adversaires"; }
 #network #net-log:empty::before { content: var(--room-empty); }
 #network #net-log.is-direct:empty::before { content: var(--private-empty); }
 #network #net-log.is-party:empty::before { content: var(--party-empty); }
-.match-card--action::before { content: var(--decision-ready); }
 @container (max-width: 640px) {
   .league-table td:nth-child(4)::before { content: var(--record-label); }
   .league-table td:nth-child(5)::before { content: var(--activity-label); }

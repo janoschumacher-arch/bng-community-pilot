@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -121,21 +122,23 @@ type HostView struct {
 
 // Snapshot is the complete frontend-safe state. No internal session is embedded.
 type Snapshot struct {
-	Revision    uint64            `json:"revision"`
-	Auth        AuthView          `json:"auth"`
-	Matches     []MatchView       `json:"matches"`
-	Rematch     *RematchView      `json:"rematch,omitempty"`
-	Invitations []InvitationView  `json:"invitations,omitempty"`
-	Opponents   []string          `json:"opponents"`
-	OwnSeek     *SeekView         `json:"ownSeek"`
-	Seeking     []SeekView        `json:"seeking"`
-	Hosts       []HostView        `json:"hosts"`
-	Config      RuntimeConfigView `json:"config"`
-	Observation *ObservationView  `json:"observation"`
-	Reports     []ReportView      `json:"reports"`
-	Busy        bool              `json:"busy"`
-	Status      string            `json:"status"`
-	Error       string            `json:"error"`
+	Revision        uint64            `json:"revision"`
+	Auth            AuthView          `json:"auth"`
+	Matches         []MatchView       `json:"matches"`
+	FocusMatchID    string            `json:"focusMatchId,omitempty"` // Direct reply only, never published.
+	Rematch         *RematchView      `json:"rematch,omitempty"`
+	Invitations     []InvitationView  `json:"invitations,omitempty"`
+	Opponents       []string          `json:"opponents"`
+	OwnSeek         *SeekView         `json:"ownSeek"`
+	OwnSeekRevision string            `json:"ownSeekRevision,omitempty"`
+	Seeking         []SeekView        `json:"seeking"`
+	Hosts           []HostView        `json:"hosts"`
+	Config          RuntimeConfigView `json:"config"`
+	Observation     *ObservationView  `json:"observation"`
+	Reports         []ReportView      `json:"reports"`
+	Busy            bool              `json:"busy"`
+	Status          string            `json:"status"`
+	Error           string            `json:"error"`
 }
 
 // Controller owns the secret session internally. commands is a semaphore, not
@@ -160,12 +163,15 @@ type Controller struct {
 	// Only corroborated match IDs belong to a session. A new pilot can
 	// reuse both the portal address and a previous player's display name.
 	verifiedMatches    map[string]bool
+	seriesRounds       map[string]seriesRound
 	accountRevision    uint64 // local counter, never derived from credentials
 	sessionExpired     bool
 	invitations        map[string][]invitation
 	unsavedInvitations map[string]bool
 	opponents          []string
 	ownSeek            *SeekView
+	ownSeekRevision    string
+	ownSeekChecked     bool // Once available, require checked writes for this session.
 	seeking            []SeekView
 	hosts              []HostView
 	restored           bool
@@ -184,6 +190,9 @@ type Controller struct {
 	reports          map[string]report.Entry
 	rematches        map[string]*rematchGuard         // accessed under the commands semaphore
 	titleOffers      map[string]map[string]titleOffer // same semaphore, no persistent credentials
+	resumeOffers     map[string]resumeOffer           // one displayed list under the command semaphore
+	seriesHostOffers map[string]seriesHostOffer       // opened list, under the commands semaphore
+	interruptOffer   *interruptOffer                  // one confirmation for a single paired round
 }
 
 var matchIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -306,17 +315,18 @@ func (c *Controller) snapshotLocked() Snapshot {
 			Portal:          c.portalAddress,
 			Protection:      c.protection,
 		},
-		Matches:     cloneMatches(c.matches),
-		Opponents:   append([]string(nil), c.opponents...),
-		OwnSeek:     cloneSeek(c.ownSeek),
-		Seeking:     append([]SeekView(nil), c.seeking...),
-		Hosts:       append([]HostView(nil), c.hosts...),
-		Config:      c.config,
-		Observation: c.observationViewLocked(),
-		Reports:     c.reportViewsLocked(),
-		Busy:        c.busy,
-		Status:      c.status,
-		Error:       c.failure,
+		Matches:         cloneMatches(c.matches),
+		Opponents:       append([]string(nil), c.opponents...),
+		OwnSeek:         cloneSeek(c.ownSeek),
+		OwnSeekRevision: c.ownSeekRevision,
+		Seeking:         append([]SeekView(nil), c.seeking...),
+		Hosts:           append([]HostView(nil), c.hosts...),
+		Config:          c.config,
+		Observation:     c.observationViewLocked(),
+		Reports:         c.reportViewsLocked(),
+		Busy:            c.busy,
+		Status:          c.status,
+		Error:           c.failure,
 	}
 	if c.current != nil {
 		view.Auth.Player = c.current.Player
@@ -592,11 +602,13 @@ func (c *Controller) Refresh() Snapshot {
 	}
 	_, err := c.accountHome(stored, restored)
 	if err != nil {
+		c.seriesHostOffers = nil
 		if unauthorized(err) {
 			return c.finishExpired("Die Sitzung ist abgelaufen oder ungültig. Bitte melde dich erneut an.")
 		}
 		return c.finish("Aktualisierung fehlgeschlagen; die bisherige Anzeige bleibt erhalten.", portalError(err))
 	}
+	c.refreshSeriesHostOffers(stored)
 	return c.finish(fmt.Sprintf("Portalübersicht aktualisiert · %s", time.Now().Format("15:04:05")), "")
 }
 
@@ -622,6 +634,9 @@ func (c *Controller) Decision(matchID, action string) Snapshot {
 		return c.localActionError("Entscheidung wird vorbereitet …", "Die Entscheidung ist ungültig.")
 	}
 	return c.mutate("Entscheidung wird übertragen …", "Entscheidung übertragen.", func(token string) error {
+		if action == portal.DecisionCancel {
+			return c.cancelMatch(token, matchID)
+		}
 		_, err := c.portal.Decision(c.ctx, token, matchID, action)
 		return err
 	})
@@ -633,6 +648,10 @@ func (c *Controller) StartSeek(mode, server, room string) Snapshot {
 	if err != nil {
 		return c.localActionError("Suche wird gestartet …", err.Error())
 	}
+	if q, checked := c.currentOwnSeek(); checked {
+		q.Mode, q.Server, q.Room, q.BestOf = request.Mode, request.Server, request.Room, 1
+		return c.ChangeOwnSeek(q, false)
+	}
 	return c.mutate("Öffentliche Suche wird gestartet …", "Öffentliche Suche aktualisiert.", func(token string) error {
 		_, err := c.portal.Seek(c.ctx, token, request)
 		return err
@@ -641,6 +660,9 @@ func (c *Controller) StartSeek(mode, server, room string) Snapshot {
 
 // StopSeek stops the player's public search and refreshes Home.
 func (c *Controller) StopSeek() Snapshot {
+	if q, checked := c.currentOwnSeek(); checked {
+		return c.ChangeOwnSeek(q, true)
+	}
 	return c.mutate("Öffentliche Suche wird beendet …", "Öffentliche Suche beendet.", func(token string) error {
 		_, err := c.portal.StopSeek(c.ctx, token)
 		return err
@@ -655,7 +677,9 @@ func (c *Controller) AcceptSeek(host string, expected SeekView, allowLegacy bool
 		!expected.Checked && !allowLegacy {
 		return c.localActionError("Suche wird angenommen …", portal.ErrSeekChanged.Error())
 	}
-	return c.mutate("Öffentliche Suche wird angenommen …", "Suche angenommen. Du bist Gastgeber.", func(token string) error {
+	var revision uint64
+	var created MatchView
+	reply := c.mutate("Öffentliche Suche wird angenommen …", "Suche angenommen. Du bist Gastgeber.", func(token string) error {
 		view := c.Snapshot()
 		if view.Auth.Player != host || view.Auth.SessionIssue != "" {
 			return portal.ErrSeekChanged
@@ -682,13 +706,62 @@ func (c *Controller) AcceptSeek(host string, expected SeekView, allowLegacy bool
 			Player: expected.Player, Name: expected.Name, Mode: expected.Mode, Server: expected.Server,
 			Room: expected.Room, Renewed: expected.Renewed, Checked: expected.Checked, BestOf: expected.BestOf,
 		}
-		_, err := c.portal.AcceptSeekSelection(c.ctx, token, host, offer, allowLegacy)
+		receipt, err := c.portal.AcceptSeekSelection(c.ctx, token, host, offer, allowLegacy)
 		var api *portal.APIError
 		if errors.As(err, &api) && (api.Status == http.StatusConflict || api.Status == http.StatusNotFound) {
 			return portal.ErrSeekChanged
 		}
+		if err == nil && !slices.ContainsFunc(view.Matches, func(m MatchView) bool { return m.ID == receipt.ID }) {
+			revision = view.Auth.AccountRevision
+			created = MatchView{ID: receipt.ID, Role: portal.RoleHost, Host: host, Opponent: expected.Name,
+				Mode: expected.Mode, Server: expected.Server, Room: expected.Room}
+		}
 		return err
 	})
+	return c.focusCreatedMatch(reply, revision, created)
+}
+
+// Only decorate the caller's copy after finish has published the ordinary
+// snapshot. A receipt alone or a similar pairing in Home is not proof.
+func (c *Controller) focusCreatedMatch(reply Snapshot, revision uint64, want MatchView) Snapshot {
+	if reply.Error != "" || reply.Busy || !reply.Auth.SignedIn || reply.Auth.SessionIssue != "" ||
+		revision == 0 || reply.Auth.AccountRevision != revision || !matchIDPattern.MatchString(want.ID) ||
+		want.Host == "" || want.Opponent == "" || strings.EqualFold(want.Host, want.Opponent) {
+		return reply
+	}
+	actor := want.Host
+	if want.Role == portal.RoleGuest {
+		actor = want.Opponent
+	}
+	if actor != reply.Auth.Player {
+		return reply
+	}
+	found := false
+	for _, m := range reply.Matches {
+		if m.ID != want.ID {
+			continue
+		}
+		expires, err := time.Parse(time.RFC3339Nano, m.Expires)
+		// An invitation may have been typed in a different case. The
+		// selected search, in contrast, already has the canonical names.
+		if found || m.Tournament || m.Game == "" || m.Role != want.Role || m.Opponent != want.Opponent ||
+			!strings.EqualFold(m.Host, want.Host) || want.Role == portal.RoleHost && m.Host != actor ||
+			m.Mode != want.Mode || m.Server != want.Server || m.Room != want.Room ||
+			(m.State != "reserved" && m.State != portal.StatePaired && m.State != portal.StateReported) ||
+			err != nil || !expires.After(time.Now()) {
+			return reply
+		}
+		found = true
+	}
+	// finish releases the command semaphore. A new command or a changed
+	// account must not inherit this navigation hint, even under the same name.
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if found && c.revision == reply.Revision && c.accountRevision == revision && c.current != nil &&
+		c.current.Player == actor && c.verifiedMatches[want.ID] && !c.sessionExpired && !c.pollPaused && c.ctx.Err() == nil {
+		reply.FocusMatchID = want.ID
+	}
+	return reply
 }
 
 // OpenMatch validates a match UUID and asks the bridge to open exactly one URL
@@ -796,6 +869,7 @@ func (c *Controller) recordMatchesLocked(matches []MatchView) {
 	}
 	if c.verifiedMatches == nil {
 		c.verifiedMatches = make(map[string]bool)
+		c.seriesRounds = nil
 	}
 	counts := make(map[string]int, len(matches))
 	for _, m := range matches {
@@ -807,10 +881,19 @@ func (c *Controller) recordMatchesLocked(matches []MatchView) {
 		if counts[m.ID] != 1 || !matchIDPattern.MatchString(m.ID) || !own || strings.EqualFold(m.Host, m.Opponent) {
 			if c.verifiedMatches[m.ID] {
 				c.accountRevision++
+				c.seriesRounds = nil
 			}
 			delete(c.verifiedMatches, m.ID)
 		} else {
 			c.verifiedMatches[m.ID] = true
+		}
+		if link, exists := c.seriesRounds[m.ID]; exists && !link.matches(m) {
+			delete(c.seriesRounds, m.ID)
+		}
+	}
+	for id := range c.seriesRounds {
+		if counts[id] != 1 {
+			delete(c.seriesRounds, id)
 		}
 	}
 }
@@ -820,6 +903,11 @@ func (c *Controller) setHome(stored session.Session, home portal.Home, restored 
 	c.loadInvitations(home.Player, stored.Token, views)
 	stored.Player = home.Player
 	c.mu.Lock()
+	if c.pollPaused {
+		// A rejected session must prove its matches anew before a delayed
+		// report can resume, even if the manual check returns the same token.
+		c.verifiedMatches = nil
+	}
 	c.pollPaused = false
 	c.sessionExpired = false
 	c.pollAfter = time.Now().Add(homePollInterval)
@@ -827,13 +915,17 @@ func (c *Controller) setHome(stored session.Session, home portal.Home, restored 
 	if c.current == nil || *c.current != stored {
 		c.accountRevision++
 		c.verifiedMatches = nil
+		c.ownSeekChecked = false
+		c.resumeOffers = nil
+		c.seriesHostOffers = nil
+		c.interruptOffer = nil
 	}
 	c.current = &stored
 	c.recordMatchesLocked(views)
 	c.clearFinishedObservationLocked()
 	c.matches = views
 	c.opponents = opponents
-	c.ownSeek = ownSeek
+	c.setOwnSeekLocked(ownSeek, home.OwnSeekRevision)
 	c.seeking = seeking
 	c.hosts = hosts
 	c.restored = restored
@@ -858,7 +950,7 @@ func (c *Controller) setRestoredSession(stored session.Session) {
 	c.clearFinishedObservationLocked()
 	c.restored = true
 	c.mu.Unlock()
-	// Wait for a successful authenticated Home before retrying a report.
+	// Only an explicit sign-in resumes pending submissions.
 }
 
 func (c *Controller) clearMemory() {
@@ -878,10 +970,16 @@ func (c *Controller) clearSession(expired bool) {
 }
 
 func (c *Controller) clearHomeLocked() {
+	c.seriesHostOffers = nil
+	c.resumeOffers = nil
+	c.interruptOffer = nil
 	c.verifiedMatches = nil
+	c.seriesRounds = nil
 	c.matches = make([]MatchView, 0)
 	c.opponents = make([]string, 0)
 	c.ownSeek = nil
+	c.ownSeekRevision = ""
+	c.ownSeekChecked = false
 	c.seeking = make([]SeekView, 0)
 	c.hosts = make([]HostView, 0)
 }
@@ -1013,6 +1111,8 @@ func loginError(err error) string {
 // adapter cannot echo an access code or token into a Snapshot or event.
 func portalError(err error) string {
 	switch {
+	case errors.Is(err, portal.ErrInterruptChanged):
+		return portal.ErrInterruptChanged.Error()
 	case errors.Is(err, portal.ErrSeekChanged):
 		return portal.ErrSeekChanged.Error()
 	case errors.Is(err, portal.ErrNetwork), errors.Is(err, context.DeadlineExceeded):

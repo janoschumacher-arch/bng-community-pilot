@@ -18,17 +18,25 @@ type LeagueAppointment struct {
 	OfferedBy string  `json:"offeredBy"`
 	Slots     []int64 `json:"slots"`
 
-	ProposeRef  string   `json:"proposeRef,omitempty"`
-	AcceptRefs  []string `json:"acceptRefs,omitempty"`
-	PrepareRef  string   `json:"prepareRef,omitempty"`
-	OpenRef     string   `json:"openRef,omitempty"`
-	NowRef      string   `json:"nowRef,omitempty"`
-	OwnNow      int64    `json:"ownNow,omitempty"`
-	OtherNow    int64    `json:"otherNow,omitempty"`
-	AgreedNow   bool     `json:"agreedNow,omitempty"`
-	PresentFrom int64    `json:"presentFrom,omitempty"`
-	PresentAt   int64    `json:"presentAt,omitempty"`
-	PresentRef  string   `json:"presentRef,omitempty"`
+	ProposeRef      string   `json:"proposeRef,omitempty"`
+	AcceptRefs      []string `json:"acceptRefs,omitempty"`
+	PrepareRef      string   `json:"prepareRef,omitempty"`
+	OpenRef         string   `json:"openRef,omitempty"`
+	NowRef          string   `json:"nowRef,omitempty"`
+	OwnNow          int64    `json:"ownNow,omitempty"`
+	OtherNow        int64    `json:"otherNow,omitempty"`
+	AgreedNow       bool     `json:"agreedNow,omitempty"`
+	PresentFrom     int64    `json:"presentFrom,omitempty"`
+	PresentAt       int64    `json:"presentAt,omitempty"`
+	PresentRef      string   `json:"presentRef,omitempty"`
+	MediateFrom     int64    `json:"mediateFrom,omitempty"`
+	MediateRef      string   `json:"mediateRef,omitempty"`
+	AbsenceFrom     int64    `json:"absenceFrom,omitempty"`
+	AbsenceRef      string   `json:"absenceRef,omitempty"`
+	AbsenceReported bool     `json:"absenceReported,omitempty"`
+	StatementUntil  int64    `json:"statementUntil,omitempty"`
+
+	mediate int64 // Unadjusted portal deadline for checking the reply.
 }
 
 // These fields occur in both titles.launch and the private assignment.
@@ -51,7 +59,10 @@ func (p personalTitleReply) appointment(player, a, b int64, review bool) *League
 		Selected, OfferedBy, Mediation json.RawMessage
 		Slots                          []int64
 		Pause                          int64
-		Timing                         struct{ Offer, Answer int64 }
+		Timing                         struct {
+			Offer, Answer int64
+			Mediate       json.RawMessage
+		}
 	}
 	if json.Unmarshal(p.Pair, &pair) != nil || json.Unmarshal(p.Appointment, &d) != nil ||
 		pair.Ready == nil || pair.Qualifier == nil || d.Qualifier == nil || *pair.Qualifier != *d.Qualifier ||
@@ -104,9 +115,15 @@ func (p personalTitleReply) appointment(player, a, b int64, review bool) *League
 			offeredBy = "self"
 		}
 	}
+	// Older pilots may lack this independent deadline. A malformed value
+	// must not prevent proposing dates or accepting an existing offer.
+	mediate, ok := personalNumber(d.Timing.Mediate)
+	if !ok || mediate < offer || mediate >= d.Deadline {
+		mediate = 0
+	}
 	return &LeagueAppointment{
 		Qualifier: *d.Qualifier, Ready: *pair.Ready, Series: series, First: player == a, Mediation: mediation,
 		When: d.When, Deadline: d.Deadline, Offer: offer, Answer: answer, Selected: selected,
-		OfferedBy: offeredBy, Slots: d.Slots,
+		OfferedBy: offeredBy, Slots: d.Slots, mediate: mediate,
 	}
 }

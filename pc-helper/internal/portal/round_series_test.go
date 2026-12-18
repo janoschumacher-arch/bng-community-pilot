@@ -88,6 +88,58 @@ func TestOpenRoundSeriesReadsOnlyPersonalList(t *testing.T) {
 	}
 }
 
+func TestOpenRoundSeriesWithCupsOneRead(t *testing.T) {
+	const cupID = "44444444-4444-4444-8444-444444444444"
+	cup := openSeries()
+	cup["kind"], cup["tournament"] = "cup", cupID
+	league := openSeries()
+	league["id"], league["match"], league["rounds"], league["tournament"] = thirdRoundID, thirdRoundID, []int{}, nil
+	for _, tc := range []struct {
+		name            string
+		edit            func()
+		wantCup, reject bool
+	}{
+		{"separate lists", nil, true, false},
+		{"old cup without link", func() { delete(cup, "tournament") }, false, false},
+		{"null link", func() { cup["tournament"] = nil }, false, false},
+		{"invalid link", func() { cup["tournament"] = "wrong" }, false, true},
+		{"regular claiming cup", func() { league["tournament"] = cupID }, false, true},
+		{"duplicate alias across lists", func() { league["match"] = clientAPIMatchID }, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cup["tournament"], league["tournament"], league["match"] = cupID, nil, thirdRoundID
+			if tc.edit != nil {
+				tc.edit()
+			}
+			c, finish := seriesServer(t, "bng", "", seriesList(cup, league))
+			defer finish()
+			list, cups, err := c.OpenRoundSeriesWithCups(context.Background(), clientAPITestToken, "bng")
+			if tc.reject {
+				if !errors.Is(err, portal.ErrProtocol) || list != nil || cups != nil {
+					t.Fatal("ambiguous series links accepted")
+				}
+				return
+			}
+			if err != nil || len(list) != 1 || list[0].ID != thirdRoundID || list[0].Kind != "regular" ||
+				len(cups) > 1 || (len(cups) == 1) != tc.wantCup {
+				t.Fatalf("wrong split: %+v, %+v, %v", list, cups, err)
+			}
+			if tc.wantCup {
+				v := cups[0]
+				raw, err := json.Marshal(portal.CommunityData{OpenCupSeries: cups})
+				var reply struct {
+					Rows []map[string]any `json:"openCupSeries"`
+				}
+				if err != nil || json.Unmarshal(raw, &reply) != nil || len(reply.Rows) != 1 ||
+					reply.Rows[0]["tournamentId"] != cupID || reply.Rows[0]["matchId"] != clientAPIOtherID ||
+					reply.Rows[0]["kind"] != "cup" || len(reply.Rows[0]) != 12 || v.ID != clientAPIMatchID || v.Draws != 1 {
+					t.Fatalf("wrong desktop projection: %s", raw)
+				}
+			}
+		})
+	}
+}
+
 func TestRoundSeriesPersonalOpenAndReview(t *testing.T) {
 	other := openSeries()
 	other["id"], other["match"], other["rounds"] = thirdRoundID, thirdRoundID, []int{}

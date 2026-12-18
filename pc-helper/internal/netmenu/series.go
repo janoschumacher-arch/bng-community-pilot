@@ -20,6 +20,7 @@ type FreeSeries struct {
 	server, room     string
 	multi, protected bool
 	localTeams       []string
+	roster           *groupRoster
 	local            string
 }
 
@@ -90,6 +91,7 @@ func (s *FreeSeries) record(r Result) *FreeSeries {
 	if r.Hosting {
 		next.local, next.localTeams = r.Host, slices.Clone(r.hostTeams)
 	}
+	next.roster = r.rematchDuel
 	next.Played++
 	switch {
 	case r.Draw:

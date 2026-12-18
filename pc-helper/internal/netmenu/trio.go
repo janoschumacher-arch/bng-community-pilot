@@ -83,7 +83,7 @@ func (q Command) resolvedTrio(o lobby.GameOffer) bool {
 }
 
 func (q Command) validTrio() bool {
-	return q.Trio && q.GroupSize == 0 && !q.MultiTeam && q.MatchID == "" && q.rematchPeer == "" && q.Settings == (pregame.Settings{})
+	return q.Trio && q.GroupSize == 0 && !q.MultiTeam && q.MatchID == "" && q.duel == nil && q.Settings == (pregame.Settings{})
 }
 
 func groupPrefix(size int) string { return strconv.Itoa(size) + "P " }
@@ -101,7 +101,7 @@ func groupOfferSize(o lobby.GameOffer) int {
 
 func (q Command) validGroup() bool {
 	return q.GroupSize >= 4 && q.GroupSize <= 6 && !q.Trio && !q.AutoTrio && !q.MultiTeam &&
-		q.MatchID == "" && q.rematchPeer == "" && q.Settings == (pregame.Settings{})
+		q.MatchID == "" && q.duel == nil && q.Settings == (pregame.Settings{})
 }
 
 func (a *attempt) groupPlay() bool { return a.trio || a.groupSize != 0 }

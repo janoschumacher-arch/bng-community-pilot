@@ -26,6 +26,28 @@ type SeriesView struct {
 	Paused    bool   `json:"paused"`
 }
 
+// Only the open-series dialog receives the tournament link. Game details
+// and ordinary league actions continue to use the unextended SeriesView.
+type CupSeriesView struct {
+	SeriesView
+	TournamentID string `json:"tournamentId"`
+}
+
+func (s SeriesView) ActiveBestOfThree(account, mode string, m TitleMatch) bool {
+	return !m.Tournament && s.activeBestOfThree(account, mode, m)
+}
+
+func (s CupSeriesView) ActiveBestOfThree(account, mode string, m TitleMatch) bool {
+	return m.Tournament && idPattern.MatchString(s.TournamentID) && s.activeBestOfThree(account, mode, m)
+}
+
+// A paused series needs a separate, explicit resume.
+func (s SeriesView) activeBestOfThree(account, mode string, m TitleMatch) bool {
+	return s.BestOf == 3 && !s.Paused &&
+		(m.State == "reserved" || m.State == StatePaired || m.State == StateReported) &&
+		validOpenSeriesCard(account, mode, s, m)
+}
+
 // competition.gameInfo includes match only for the two participants.
 // The historical android and pc columns denote host and guest respectively.
 type roundSeriesEntry struct {
@@ -46,12 +68,58 @@ type roundSeriesEntry struct {
 // OpenRoundSeries returns the authenticated player's open and review series.
 // A nil list without an error means this pilot has no league endpoint.
 func (c *Client) OpenRoundSeries(ctx context.Context, token, mode string) ([]SeriesView, error) {
+	rows, err := c.openRoundSeries(ctx, token, mode)
+	if err != nil || rows == nil {
+		return nil, err
+	}
+	list := make([]SeriesView, len(rows))
+	for i := range rows {
+		list[i] = rows[i].SeriesView
+	}
+	return list, nil
+}
+
+// OpenRoundSeriesWithCups splits a single authenticated response without
+// turning a legacy cup with no tournament UUID into a league invitation.
+func (c *Client) OpenRoundSeriesWithCups(ctx context.Context, token, mode string) ([]SeriesView, []CupSeriesView, error) {
+	rows, err := c.openRoundSeries(ctx, token, mode)
+	if err != nil || rows == nil {
+		return nil, nil, err
+	}
+	list := make([]SeriesView, 0, len(rows))
+	var cups []CupSeriesView
+	for _, row := range rows {
+		if len(row.tournament) == 0 || string(row.tournament) == "null" {
+			if row.Kind != "cup" {
+				list = append(list, row.SeriesView)
+			}
+			continue
+		}
+		var id string
+		if row.Kind != "cup" || json.Unmarshal(row.tournament, &id) != nil || !idPattern.MatchString(id) {
+			return nil, nil, c.protocol("die Runde gehört nicht zum gewählten Turnier")
+		}
+		cups = append(cups, CupSeriesView{SeriesView: row.SeriesView, TournamentID: id})
+	}
+	return list, cups, nil
+}
+
+type openRound struct {
+	SeriesView
+	tournament json.RawMessage
+}
+
+// Validate all aliases before using a match, even when it is listed first.
+func (c *Client) openRoundSeries(ctx context.Context, token, mode string) ([]openRound, error) {
 	if token == "" || strings.ContainsAny(token, " \t\r\n") || (mode != "bng" && mode != "roper") {
 		return nil, c.protocol("ungültige Serienabfrage")
 	}
 	var list struct {
-		Mode        string             `json:"mode"`
-		Invitations []roundSeriesEntry `json:"invitations"`
+		Mode        string `json:"mode"`
+		Invitations []struct {
+			roundSeriesEntry
+			Tournament json.RawMessage
+		} `json:"invitations"`
 	}
 	q := url.Values{"mode": {mode}}
 	if err := c.callQuery(ctx, http.MethodGet, "/api/client/league/match", q, token, nil, &list); err != nil {
@@ -63,7 +131,7 @@ func (c *Client) OpenRoundSeries(ctx context.Context, token, mode string) ([]Ser
 	// A series starts with its first round's UUID. Later rounds get new
 	// UUIDs. Never resolve conflicting aliases by list order.
 	seen := make(map[string]bool)
-	open := make([]SeriesView, 0, len(list.Invitations))
+	open := make([]openRound, 0, len(list.Invitations))
 	for _, s := range list.Invitations {
 		if !s.uniqueOpen(mode, seen) {
 			return nil, c.protocol("die persönliche Serienübersicht ist nicht eindeutig")
@@ -72,7 +140,7 @@ func (c *Client) OpenRoundSeries(ctx context.Context, token, mode string) ([]Ser
 		if v == nil {
 			return nil, c.protocol("ungültiger Stand der offenen Serie")
 		}
-		open = append(open, *v)
+		open = append(open, openRound{SeriesView: *v, tournament: s.Tournament})
 	}
 	return open, nil
 }
@@ -89,6 +157,14 @@ func (s roundSeriesEntry) uniqueOpen(mode string, seen map[string]bool) bool {
 // RoundSeries reads optional league information for an own match already
 // verified by the controller. Older pilots have no league endpoints.
 func (c *Client) RoundSeries(ctx context.Context, token, mode, matchID string) (*SeriesView, error) {
+	return c.RoundSeriesForMatch(ctx, token, Match{ID: matchID, Mode: mode})
+}
+
+// RoundSeriesForMatch also resolves the deciding round of a completed
+// best-of-three from authenticated Home. A legacy lookup by ID alone
+// carries no match details, so cannot enter the rematch resolver.
+func (c *Client) RoundSeriesForMatch(ctx context.Context, token string, source Match) (*SeriesView, error) {
+	mode, matchID := source.Mode, source.ID
 	if !idPattern.MatchString(matchID) {
 		return nil, c.protocol("ungültige Serienabfrage")
 	}
@@ -106,7 +182,24 @@ func (c *Client) RoundSeries(ctx context.Context, token, mode, matchID string) (
 	q := url.Values{"mode": {mode}, "id": {matchID}}
 	var s roundSeriesEntry
 	if err := c.callQuery(ctx, http.MethodGet, "/api/client/league/game", q, token, nil, &s); err != nil {
-		return nil, seriesReadError(err)
+		var api *APIError
+		if !source.linkedSource() || !errors.As(err, &api) || api.Status != http.StatusNotFound {
+			return nil, seriesReadError(err)
+		}
+		plan, err := c.resolveLinkedRematch(ctx, token, source, linkedGame{})
+		if errors.Is(err, ErrLinkedRematchUnavailable) || errors.Is(err, errNoLastRound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if slices.ContainsFunc(open, func(v SeriesView) bool { return v.ID == plan.series || v.MatchID == plan.series }) {
+			return nil, c.protocol("die abgeschlossene Serie ist noch als offen eingetragen")
+		}
+		if plan.view.BestOf != 3 {
+			return nil, nil
+		}
+		return plan.view, nil
 	}
 	if s.ID != matchID || s.Mode != mode || !idPattern.MatchString(s.Match) ||
 		slices.ContainsFunc(open, func(v SeriesView) bool { return v.ID == s.Match || v.MatchID == s.Match }) ||

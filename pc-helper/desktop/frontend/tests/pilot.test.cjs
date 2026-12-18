@@ -6,7 +6,7 @@ const path = require("node:path");
 const {BNG_TEST_CHROME, BNG_TEST_PLAYWRIGHT, BNG_TEST_SCREENSHOTS} = process.env;
 const dist = path.resolve(__dirname,"../dist");
 const languages = ["de","en","pl","es","fr"];
-const title = "BnG Community · Pilot 0.2.46 · P2";
+const title = "BnG Community · Pilot 0.2.47 · P3";
 const diagnostics = ["Hilfe & Diagnose","Help & diagnostics","Pomoc i diagnostyka","Ayuda y diagnóstico","Aide et diagnostic"];
 
 test("pilot identity, explicit retry, safe text and local diagnostics in five languages", {

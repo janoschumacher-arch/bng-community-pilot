@@ -49,15 +49,22 @@ type titleOffer struct {
 	round    *titleRoundChoice
 }
 
-func (item titleOffer) issue(choices map[string]titleOffer) string {
-	if !portal.ValidTitleRef(item.key) {
-		return ""
-	}
+func leagueChoiceRef() string {
 	var nonce [32]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return ""
 	}
-	ref := hex.EncodeToString(nonce[:])
+	return hex.EncodeToString(nonce[:])
+}
+
+func (item titleOffer) issue(choices map[string]titleOffer) string {
+	if !portal.ValidTitleRef(item.key) {
+		return ""
+	}
+	ref := leagueChoiceRef()
+	if ref == "" {
+		return ""
+	}
 	choices[ref] = item
 	return ref
 }
@@ -89,7 +96,13 @@ func (c *Controller) offerTitleChoices(source *portal.LeaguePersonal, revision u
 		a := *src
 		a.Slots = slices.Clone(src.Slots)
 		a.ProposeRef, a.AcceptRefs, a.NowRef, a.PresentRef = "", nil, "", ""
+		a.MediateFrom, a.MediateRef = 0, ""
+		a.AbsenceFrom, a.AbsenceRef, a.AbsenceReported, a.StatementUntil = 0, "", false, 0
 		t.Appointment = &a
+		if choice := absenceStatus(t, src, &a); choice != nil {
+			a.AbsenceRef = src.AbsenceRef
+			add("league-absence", &a.AbsenceRef, choice)
+		}
 		if choice := newPresenceChoice(t, src); choice != nil {
 			a.PresentRef = src.PresentRef
 			add("league-present", &a.PresentRef, choice)
@@ -100,6 +113,10 @@ func (c *Controller) offerTitleChoices(source *portal.LeaguePersonal, revision u
 			a.PrepareRef, a.OpenRef = "", ""
 		}
 		if openSchedule(t) {
+			if choice := newMediationChoice(src); choice != nil {
+				a.MediateFrom, a.MediateRef = src.MediateFrom, src.MediateRef
+				add("league-mediate", &a.MediateRef, choice)
+			}
 			if validNowOffer(src) {
 				a.NowRef = src.NowRef
 				add("league-now", &a.NowRef, newNowChoice(src))

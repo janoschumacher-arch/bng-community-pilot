@@ -37,6 +37,7 @@ type Command struct {
 	Nickname      string `json:"nickname"`
 	Nation        int    `json:"nation"`
 	RoomID        int    `json:"roomId"`
+	SourceRoomID  int    `json:"sourceRoomId,omitempty"`
 	Room          string `json:"room"`
 	GameID        int    `json:"gameId"`
 	Title         string `json:"title"`
@@ -53,14 +54,14 @@ type Command struct {
 	DoorClosed    bool   `json:"doorClosed"`
 	ReadyRevision uint32 `json:"readyRevision"`
 	Ready         bool   `json:"ready"`
-	rematchPeer   string
-	rematchGroup  *groupRoster
-	duel          *duelTarget
-	Trio          bool             `json:"trio"`
-	AutoTrio      bool             `json:"autoTrio"`
-	GroupSize     int              `json:"groupSize,omitempty"`
-	MultiTeam     bool             `json:"multiTeam"`
-	Settings      pregame.Settings `json:"settings"`
+
+	rematchGroup *groupRoster
+	duel         *duelTarget
+	Trio         bool             `json:"trio"`
+	AutoTrio     bool             `json:"autoTrio"`
+	GroupSize    int              `json:"groupSize,omitempty"`
+	MultiTeam    bool             `json:"multiTeam"`
+	Settings     pregame.Settings `json:"settings"`
 }
 type Snapshot struct {
 	Countries       []lobby.Country `json:"countries"`
@@ -95,6 +96,9 @@ type Result struct {
 	Guest                 string   `json:"guest"`
 	Hosting               bool     `json:"hosting"`
 	MatchID               string   `json:"matchId"`
+	MatchGame             string   `json:"matchGame,omitempty"`
+	MatchRoom             string   `json:"matchRoom,omitempty"`
+	MatchMode             string   `json:"matchMode,omitempty"`
 	Winner                string   `json:"winner"`
 	Draw                  bool     `json:"draw"`
 	MultiTeam             bool     `json:"multiTeam,omitempty"`
@@ -104,6 +108,8 @@ type Result struct {
 	GroupSize             int `json:"groupSize,omitempty"`
 	groupTeams            []string
 	localController       int
+	CanDuelRematch        bool `json:"canDuelRematch"`
+	rematchDuel           *groupRoster
 	CanGroupRematch       bool `json:"canGroupRematch,omitempty"`
 	rematchGroup          *groupRoster
 	WinningTeam           string            `json:"winningTeam,omitempty"`
@@ -116,6 +122,10 @@ type call struct {
 	cmd   Command
 	reply chan Snapshot
 }
+type preparationInterrupt struct {
+	attempt, connection uint64
+	stop                context.CancelFunc
+}
 type Menu struct {
 	o         Options
 	ctx       context.Context
@@ -126,7 +136,7 @@ type Menu struct {
 	calls     chan call
 	lobby     *lobby.Client
 	mu        sync.RWMutex
-	interrupt context.CancelFunc
+	interrupt *preparationInterrupt
 	stopLogin context.CancelFunc
 	latest    Snapshot
 	state     Snapshot
@@ -147,6 +157,8 @@ type attempt struct {
 	rematchGroup     *groupRoster
 	duel             *duelTarget
 	returnConnection uint64
+	pair             *duelReturn
+	pairLost         bool
 	offer            lobby.GameOffer
 	room             string
 	match            clientapp.MatchView
@@ -239,14 +251,21 @@ func (m *Menu) Do(cmd Command) Snapshot {
 		}
 		return s
 	}
-	if cmd.Action == "cancel" {
+	if cmd.Action == "cancel-prepare" {
+		// A preparation and its finished lineup have the same IDs. Never
+		// queue a late interrupt as a request to leave that lineup. Consume
+		// the handle once, even if cleanup keeps the actor busy for a while.
 		m.mu.Lock()
-		if s := m.latest; m.interrupt != nil && s.Phase == "preparing" && s.Attempt == cmd.Attempt && s.Lobby.Connection == cmd.Connection {
-			m.interrupt()
-			m.mu.Unlock()
-			return m.Snapshot()
+		s, p := m.latest, m.interrupt
+		if p != nil && s.Phase == "preparing" && p.attempt == cmd.Attempt && p.connection == cmd.Connection &&
+			s.Attempt == cmd.Attempt && s.Lobby.Connection == cmd.Connection {
+			m.interrupt = nil
+			p.stop()
+		} else {
+			s.Error = lobby.ErrStale.Error()
 		}
 		m.mu.Unlock()
+		return s.visibleTo(m.o.Controller)
 	}
 	if !m.busy.CompareAndSwap(false, true) {
 		s := m.Snapshot()
@@ -276,6 +295,23 @@ func (m *Menu) emitLobby(v lobby.Snapshot) {
 	}
 	m.state.Series = nil
 	m.state.SuggestedTeams = nil
+	if r := m.state.Result; r != nil && r.CanDuelRematch && !r.canHostDuel(v) {
+		// Keep an already displayed score immutable, but never restore a
+		// button just because a later roster reuses the same name.
+		updated := *r
+		updated.CanDuelRematch, updated.rematchDuel = false, nil
+		m.state.Result = &updated
+		if m.series != nil {
+			// Leave the old score visible in the final result only.
+			score := *m.series
+			score.roster = nil
+			m.series = &score
+		}
+	}
+	if m.state.Result == nil && m.series != nil && (m.current == nil || m.current.process.Done == nil) &&
+		(!m.series.roster.present(v) || m.current == nil && v.Published != nil) {
+		m.series = nil
+	}
 	if r := m.state.Result; r != nil && r.CanGroupRematch && !r.canReopen(v) {
 		// Never change a previously published result, or revive a departed
 		// player's place when a later room update reuses the same name.
@@ -362,7 +398,7 @@ func (m *Menu) run() {
 				// No network event is guaranteed to follow in that case.
 				if a := m.current; a != nil && a.groupPlay() && a.session != nil {
 					if s, ok := a.session.(*pregame.Trio); ok && s.Failure() != nil {
-						m.failed(s.Failure())
+						err = m.failed(s.Failure())
 					}
 				}
 				m.state.Error = err.Error()
@@ -371,6 +407,11 @@ func (m *Menu) run() {
 			c.reply <- m.Snapshot()
 		case <-m.changes:
 			v := m.lobby.Snapshot()
+			if a != nil && exit != nil {
+				a.observeReturn(v)
+			} else if a != nil && a.session != nil && !a.groupPlay() && a.match.ID == "" {
+				a.observeSetupSeats(v, a.session.Snapshot())
+			}
 			if a != nil && exit == nil && !sameRoom(a.offer, v) {
 				m.failed(lobby.ErrStale)
 			} else if a != nil && exit == nil && a.rematchGroup != nil && !a.rematchGroup.present(v) {
@@ -519,8 +560,7 @@ func (m *Menu) handle(q Command) error {
 			return errors.New("Warte bis zum Ende der laufenden Runde.")
 		}
 		if q.Action == "cancel" {
-			m.discard(true)
-			return nil
+			return m.discard(true)
 		}
 		if q.RoomID != v.RoomID || !sameRoom(a.offer, v) {
 			return lobby.ErrStale
@@ -539,8 +579,7 @@ func (m *Menu) handle(q Command) error {
 			if q.Action == "ready" {
 				if a.groupPlay() && q.Ready {
 					if err := m.refreshSeats(ctx, a); err != nil {
-						m.failed(err)
-						return err
+						return m.failed(err)
 					}
 				}
 				return a.session.SetReady(q.ReadyRevision, q.Ready)
@@ -555,7 +594,9 @@ func (m *Menu) handle(q Command) error {
 			if err != nil {
 				return err
 			}
-			m.discard(true)
+			if err := m.discard(true); err != nil {
+				return err
+			}
 			if m.state.Error != "" {
 				return errors.New(m.state.Error)
 			}
@@ -604,12 +645,10 @@ func (m *Menu) handle(q Command) error {
 				return err
 			}
 			if err := m.authorizeStart(ctx, a, v); err != nil {
-				m.failed(err)
-				return err
+				return m.failed(err)
 			}
 			if err := a.session.Start(); err != nil {
-				m.failed(err)
-				return err
+				return m.failed(err)
 			}
 			m.advance()
 			return nil
@@ -623,18 +662,6 @@ func (m *Menu) handle(q Command) error {
 		}
 		m.series = nil
 		return nil
-	case "again":
-		r := m.state.Result
-		if r == nil || r.Trio || r.GroupSize != 0 || r.MatchID != "" || r.LobbyServer != v.Server || r.room != v.RoomName {
-			return lobby.ErrStale
-		}
-		next, err := newOffer(q, r.Protected, r.settings)
-		if err != nil {
-			return err
-		}
-		next.MultiTeam = r.MultiTeam
-		next.rematchPeer = r.opponent()
-		return m.handle(next)
 	case "again-group":
 		r := m.state.Result
 		next, err := r.groupOffer(q, v)
@@ -677,6 +704,16 @@ func (m *Menu) handle(q Command) error {
 		}
 		m.state.Status = ""
 		return nil
+	case "open-cup-room":
+		// A tournament specifies only a meeting place. Never carry a
+		// pairing, game offer, password or unfinished result into this action.
+		want := Command{Action: "open-cup-room", Attempt: m.state.Attempt, Connection: v.Connection,
+			Server: v.Server, Nickname: v.Nickname, SourceRoomID: v.RoomID, RoomID: q.RoomID, Room: q.Room}
+		if q != want || m.state.Phase != "idle" || m.state.Result != nil || m.state.Setup != nil ||
+			m.state.Offer != nil || m.state.Playing != nil || m.state.MatchID != "" {
+			return lobby.ErrStale
+		}
+		return m.lobby.OpenNamedRoom(ctx, v, q.RoomID, q.Room)
 	case "open":
 		for _, r := range v.Rooms {
 			if r.ID == q.RoomID && r.Name == q.Room && !r.Protected {
@@ -695,14 +732,21 @@ func (m *Menu) handle(q Command) error {
 		}
 		m.series = nil
 		return nil
-	case "host", "join", "host-duel":
-		if q.Action == "host-duel" {
+	case "host", "join", "host-duel", "again":
+		if q.Action == "again" {
+			next, err := m.state.Result.duelOffer(q, v)
+			if err != nil {
+				return err
+			}
+			q = next
+		} else if q.Action == "host-duel" {
 			target, err := m.state.selectDuel(q, v)
 			if err != nil {
 				return err
 			}
 			q.duel = target // The first refresh runs under the preparation cancellation handle.
-		} else if q.Peer != "" || q.PeerID != 0 || q.duel != nil {
+		} else if q.Peer != "" || q.duel != nil || q.PeerID != 0 && (q.PeerID < 0 || q.Action != "join" || q.MatchID == "") {
+			// Only a portal guest may pin the displayed host's lobby ID.
 			// Never downgrade a directed host request to an open game.
 			return lobby.ErrStale
 		}
@@ -733,26 +777,11 @@ func (m *Menu) handle(q Command) error {
 		m.state.Status = "Privates Spielprofil wird vorbereitet …"
 		life, stop := context.WithCancel(m.ctx)
 		m.mu.Lock()
-		m.interrupt = stop
+		m.interrupt = &preparationInterrupt{attempt: m.state.Attempt, connection: v.Connection, stop: stop}
 		m.mu.Unlock()
 		m.emit()
 		err := m.prepare(life, q, v)
-		m.mu.Lock()
-		m.interrupt = nil
-		m.mu.Unlock()
-		if life.Err() != nil {
-			err = errors.New("Die Vorbereitung wurde abgebrochen.")
-		}
-		if err != nil {
-			stop()
-			m.failed(err)
-			return err
-		}
-		m.current.stop = stop
-		// Both sides keep the same free series rules. The joining peer
-		// cannot distinguish a targeted offer from a regular one.
-		m.state.Result = nil
-		return nil
+		return m.finishPreparation(life, stop, err)
 	case "dismiss":
 		m.state.Result = nil
 		m.state.owner = ""
@@ -761,11 +790,35 @@ func (m *Menu) handle(q Command) error {
 	}
 	return errors.New("Diese Aktion ist gerade nicht verfügbar.")
 }
-func (m *Menu) failed(err error) {
-	m.discard(true)
-	m.state.Error = err.Error()
+
+// Retire the interrupt before committing the setup. A cancel that won
+// the lock is already reflected in life, even if prepare returned success.
+func (m *Menu) finishPreparation(life context.Context, stop context.CancelFunc, err error) error {
+	m.mu.Lock()
+	m.interrupt = nil
+	m.mu.Unlock()
+	if life.Err() != nil && !errors.Is(err, roundpc.ErrProfileCleanup) {
+		err = errors.New("Die Vorbereitung wurde abgebrochen.")
+	}
+	if err != nil {
+		stop()
+		return m.failed(err)
+	}
+	m.current.stop = stop
+	m.state.Phase = "setup"
+	return nil
 }
-func (m *Menu) discard(restore bool) {
+
+func (m *Menu) failed(err error) error {
+	// Both Prepare's partial copy and an already staged profile may fail
+	// to close. Show only the fixed warning, never a joined filesystem path.
+	if cleanup := m.discard(true); cleanup != nil || errors.Is(err, roundpc.ErrProfileCleanup) {
+		err = roundpc.ErrProfileCleanup
+	}
+	m.state.Error = err.Error()
+	return err
+}
+func (m *Menu) discard(restore bool) error {
 	a := m.current
 	m.current = nil
 	m.state.Phase = "idle"
@@ -775,7 +828,7 @@ func (m *Menu) discard(restore bool) {
 	m.state.owner = ""
 	m.state.Offer = nil
 	if a == nil {
-		return
+		return nil
 	}
 	a.maps.clear()
 	if a.stop != nil {
@@ -794,17 +847,21 @@ func (m *Menu) discard(restore bool) {
 	if restore {
 		m.unpublish(a)
 	}
-	if a.profile != nil {
-		_ = a.profile.Close()
+	if a.profile != nil && a.profile.Close() != nil {
+		return roundpc.ErrProfileCleanup
 	}
+	return nil
 }
-func (m *Menu) unpublish(a *attempt) {
+func (m *Menu) unpublish(a *attempt) bool {
 	if v := m.lobby.Snapshot(); a.hosting && v.Published != nil && *v.Published == a.offer {
 		ctx, cancel := context.WithTimeout(m.ctx, 20*time.Second)
 		defer cancel()
 		if err := m.lobby.WithdrawGame(ctx); err != nil {
 			m.state.Error = err.Error()
+			return false
 		}
+		return true
 	}
+	return false
 }
 func (m *Menu) placesPath() string { return filepath.Join(m.o.StateDir, "network-rooms.json") }

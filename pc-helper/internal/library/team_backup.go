@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"bngpilot/pc-helper/internal/statefile"
 )
 
 // The last team may have been deleted deliberately. Zero bytes then means
@@ -100,6 +102,35 @@ func stageTeamRestore(root string, source teamSource) (string, error) {
 	return stageBytes(root, "Teams-restore-"+source.hash+"-*.ST1", source.raw)
 }
 
+// Stage the bytes only once. A retry after a sharing violation must still
+// belong to this revision and publish exactly the file we staged.
+func replaceTeams(path string, data []byte, restore string, check func() error) error {
+	tmp := restore
+	if tmp == "" {
+		var err error
+		tmp, err = stageBytes(filepath.Dir(path), ".library-*", data)
+		if err != nil {
+			return err
+		}
+	}
+	want := digest(data)
+	err := statefile.ReplaceChecked(tmp, path, func() error {
+		if readTeamSource(tmp).hash != want {
+			return errWrite
+		}
+		return check()
+	})
+	if err != nil {
+		if restore == "" {
+			os.Remove(tmp)
+		}
+		if err != errConflict {
+			return errWrite
+		}
+	}
+	return err
+}
+
 // The caller holds mu and has validated the action, revision and output.
 // Preserve the exact previous records, including scores and unused fields.
 func (p *profile) writeTeams(next []byte, reset bool) error {
@@ -126,9 +157,11 @@ func (p *profile) writeTeams(next []byte, reset bool) error {
 			return err
 		}
 	}
-	unchanged := func() bool { return p.teamRevision(p.readTeamFiles()) == p.teamRevision(f) }
-	if !unchanged() {
-		return errConflict
+	check := func() error {
+		if p.teamRevision(p.readTeamFiles()) != p.teamRevision(f) {
+			return errConflict
+		}
+		return nil
 	}
 	// An undo swaps two valid files. Keep the incoming list on disk before
 	// rotating the backup. A process exit between the two renames then
@@ -146,45 +179,42 @@ func (p *profile) writeTeams(next []byte, reset bool) error {
 				os.Remove(restore)
 			}
 		}()
-		if !unchanged() {
-			return errConflict
-		}
 	}
 	if rotate {
-		if err := atomicWrite(backup, current.raw); err != nil {
+		if err := replaceTeams(backup, current.raw, "", check); err != nil {
 			return err
 		}
 		f.backup = current
 	}
 	var err error
-	switch {
-	case !unchanged():
-		err = errConflict
-	case reset:
-		if os.Remove(path) != nil {
+	if reset {
+		err = statefile.RemoveChecked(path, check)
+		if err != nil && err != errConflict {
 			err = errWrite
 		}
 		f.local.hash = ""
-	case restore != "":
-		if readTeamSource(restore).hash != nextHash || os.Rename(restore, path) != nil {
-			err = errWrite
-		} else {
+	} else {
+		err = replaceTeams(path, next, restore, check)
+		if err == nil {
 			restore = ""
-			f.local.hash = nextHash
 		}
-	default:
-		err = atomicWrite(path, next)
 		f.local.hash = nextHash
 	}
 	if err != nil {
 		// A sharing violation may prevent the second replacement. Roll back
 		// only our own intermediate copy, never another writer's new backup.
 		if rotate && readTeamSource(backup).hash == current.hash {
+			ownBackup := func() error {
+				if readTeamSource(backup).hash != current.hash {
+					return errConflict
+				}
+				return nil
+			}
 			var rollback error
 			if previous.hash == "" {
-				rollback = os.Remove(backup)
+				rollback = statefile.RemoveChecked(backup, ownBackup)
 			} else {
-				rollback = atomicWrite(backup, previous.raw)
+				rollback = replaceTeams(backup, previous.raw, "", ownBackup)
 			}
 			if rollback != nil {
 				return errors.New("Schreiben fehlgeschlagen. Prüfe die Teamdatei und die Sicherung.")
@@ -192,8 +222,5 @@ func (p *profile) writeTeams(next []byte, reset bool) error {
 		}
 		return err
 	}
-	if !unchanged() {
-		return errConflict
-	}
-	return nil
+	return check()
 }

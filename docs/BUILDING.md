@@ -1,4 +1,4 @@
-# Build the Windows pilot
+# Build the Windows pilot 0.2.47 P3
 
 The release comes from the Git commit identified in SOURCE.txt. Use Windows x64, PowerShell 7.4 or later, Git, Go 1.27.5, Wails CLI v2.17.0, Node.js 22.23.1, playwright-core 1.65.0 with its Chromium build 1254 (158.0.8127.88), and Zig 0.13.0 for Windows x64. The Go modules and sums in pc-helper and pc-helper/desktop constrain library versions. The game and an account are unnecessary.
 
@@ -30,9 +30,9 @@ The current build is unsigned. If signing is introduced, sign before hashing and
 
 ## Offline Zig runtime option
 
-The normal build starts with an empty Zig cache. On Windows hosts where Zig's cache writer fails, the same compiler can invoke its Clang frontend and LLD linker separately. The P2 candidate uses this path. It always compiles main.c. A prebuilt helper or main.obj cannot be supplied.
+The normal build starts with an empty Zig cache. On Windows hosts where Zig's cache writer fails, the same compiler can invoke its Clang frontend and LLD linker separately. The P2 candidate used this path. It always compiles main.c. A prebuilt helper or main.obj cannot be supplied.
 
-Prepare the runtime files on a trusted machine by running pc-helper/native/pregame/build-zig.ps1 with Zig 0.13.0 and a new output directory. From its build/global/o subdirectories, copy only the 25 named Zig runtime and import inputs listed in pc-helper/native/pregame/zig-runtime.sha256 into a flat SDK directory. Match each digest, including crt2.obj. Set BNG_ZIG_RUNTIME_DIR to its absolute path in the build shell. The build checks each copy against that manifest and uses the arguments recorded in zig-cc1.txt. P2 additionally generates the helper's Windows version resource from the same wails.json as the desktop, using Node.js and version-resource.cjs. Check the actual helper hash in the release record. Close the build shell before normal use.
+Prepare the runtime files on a trusted machine by running pc-helper/native/pregame/build-zig.ps1 with Zig 0.13.0 and a new output directory. From its build/global/o subdirectories, copy only the 25 named Zig runtime and import inputs listed in pc-helper/native/pregame/zig-runtime.sha256 into a flat SDK directory. Match each digest, including crt2.obj. Set BNG_ZIG_RUNTIME_DIR to its absolute path in the build shell. The build checks each copy against that manifest and uses the arguments recorded in zig-cc1.txt. Since P2, the helper's Windows version resource comes from the same wails.json as the desktop, using Node.js and version-resource.cjs. For P3, check that both report product version `0.2.47.3`. Check the actual helper hash in the release record. Close the build shell before normal use.
 
 ## Release integrity
 
@@ -47,9 +47,9 @@ Once a release is published, verify it and the local download with a current
 GitHub CLI.
 
 ```powershell
-gh release verify v0.2.46-community.pilot.2
-gh release verify-asset v0.2.46-community.pilot.2 ./BnG-Community-Pilot-0.2.46-P2-windows-x64.zip
-gh attestation verify ./BnG-Community-Pilot-0.2.46-P2-windows-x64.zip --repo janoschumacher-arch/bng-community-pilot
+gh release verify v0.2.47-community.pilot.3
+gh release verify-asset v0.2.47-community.pilot.3 ./BnG-Community-Pilot-0.2.47-P3-windows-x64.zip
+gh attestation verify ./BnG-Community-Pilot-0.2.47-P3-windows-x64.zip --repo janoschumacher-arch/bng-community-pilot
 ```
 
 Compare the repository, source commit and workflow with the release record.

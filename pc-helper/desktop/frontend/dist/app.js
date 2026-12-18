@@ -16,6 +16,7 @@
     createServer: byId("create-server"), createRoom: byId("create-room"),
     createButton: byId("create-button"), opponents: byId("opponent-options"), seekPanel: byId("seek-panel"),
     seekForm: byId("seek-form"), seekMode: byId("seek-mode"), seekServer: byId("seek-server"), seekRoom: byId("seek-room"),
+    seekFormat: byId("seek-format"), seekNotice: byId("own-seek-notice"), seekLobby: byId("own-seek-lobby"),
     seekButton: byId("seek-button"), stopSeekButton: byId("stop-seek-button"), ownSeekBadge: byId("own-seek-badge"),
     ownSeekSummary: byId("own-seek-summary"), publicPanel: byId("public-panel"), hostsPanel: byId("hosts-panel"),
     signedOut: byId("matches-signed-out"), empty: byId("matches-empty"), unavailable: byId("matches-unavailable"),
@@ -63,8 +64,9 @@
   function waitingForPortal() {
     return !document.hidden && current.auth?.signedIn && current.auth.sessionIssue !== "check" &&
       !current.busy && !current.observation?.active &&
-      (activePage === "matches" || (activePage === "network" &&
-        (current.ownSeek || current.matches?.some(m => ["reserved", "paired", "reported"].includes(m.state)))));
+      (activePage === "matches" || (activePage === "community" && community?.androidCodeVisible?.()) ||
+       (activePage === "network" &&
+        (network?.waitingInLobby() || current.ownSeek || current.matches?.some(m => ["reserved", "paired", "reported"].includes(m.state)))));
   }
   function scheduleHome() {
     clearTimeout(homeTimer);
@@ -90,7 +92,11 @@
 
   function show(page) {
     navigation++;
+    openSeries.close();
+    closeSeriesReview();
     closeSeek();
+    closeRoomSearch();
+    if (page !== "matches") { own.lobby = null; ui.seekLobby.hidden = true; }
     byId("seek-updated").hidden = true;
     clearRematch();
     if (pendingInvite && page !== "account") forgetInvite();
@@ -103,8 +109,20 @@
     }
     byId("portal-panels").hidden = !["account","settings","matches"].includes(page);
     if (page === "community" && !community && window.CommunityUI) {
-      community = window.CommunityUI.mount(byId("community"), {invoke:communityCall,snapshot:()=>current,
-        invite:(name,mode)=>invite(name,undefined,undefined,mode),openNetwork,showMatch,linkedRematch});
+      community = window.CommunityUI.mount(byId("community"), {invoke:communityCall,snapshot:()=>current,navigation:()=>navigation,
+        scheduleHome, tournamentRoom:()=>network?.tournamentRoom?.(),
+        prepareCupRoom(target) {
+          const available=()=>activePage==="community"&&!invoking&&!current.busy&&!document.hidden;
+          const select=available()&&network?.prepareCupRoom(target);
+          if (!select) return;
+          return () => {
+            if (!available() || !select()) return false;
+            show("network");
+            network.focusCupRoom();
+            return true;
+          };
+        },
+        invite:(name,mode)=>invite(name,undefined,undefined,mode),openNetwork,showMatch,linkedRematch,pairedDecision,guestReview});
     }
     if (page === "library" && window.LibraryUI && libraryFolder !== (current.config?.gameFolder || "")) {
       libraryFolder = current.config?.gameFolder || "";
@@ -260,7 +278,10 @@
   }
 
   function badgeClass(state) {
-    const known = ["reserved", "paired", "reported", "confirmed", "disputed", "cancelled", "expired"];
+    // The portal names these two icon styles differently from the API.
+    if (state === "reserved") return "badge badge--coupled";
+    if (state === "confirmed") return "badge badge--rated";
+    const known = ["paired", "reported", "disputed", "cancelled", "expired"];
     return known.includes(state) ? `badge badge--${state}` : "badge badge--stale";
   }
 
@@ -285,6 +306,51 @@
     cancel: uiText("Möchtest du diese Begegnung wirklich absagen?")
   };
 
+  // The series read publishes fresh Home snapshots. Bind to the original
+  // visit, account and exact round, not a DOM node or the list position.
+  function pairedDecision(match) {
+    const page = navigation, {accountRevision,player,portal} = current.auth;
+    const clear = m => m.state === "paired" && m.role === "guest" && m.opponent === player &&
+      m.actions?.includes("cancel") && m.appPaired === false && (!m.hostState || m.hostState === "closed") &&
+      !m.hostUntil && m.winner == null && m.pcWinner == null && m.seconds == null && m.pcSeconds == null;
+    return data => {
+      const {auth,observation:o} = current;
+      const rows = current.matches?.filter(m => m.id === match.id);
+      if (page !== navigation || !accountRevision || auth.accountRevision !== accountRevision || !auth.signedIn || auth.portal !== portal ||
+          auth.sessionIssue || auth.player !== player || current.busy || o?.active || current.reports?.some(r => r.matchId === match.id) ||
+          (o?.matchId === match.id && (o.result || o.report)) || rows?.length !== 1 || !clear(match) || !clear(rows[0]) ||
+          ["mode","game","host","server","room"].some(k => match[k] !== rows[0][k]) || !!match.tournament !== !!rows[0].tournament) return "";
+      if (!data) return "check";
+      if (data.action !== "round-series" || data.id !== match.id) return "";
+      const s = data.series;
+      if (s === undefined && data.canCancelPaired === true) return "cancel";
+      return !data.canCancelPaired && s?.matchId === match.id && s.mode === match.mode && s.state === "open" &&
+        s.paused === false ? "series" : "";
+    };
+  }
+
+  async function checkInterruption(match) {
+    if (invoking || activePage !== "matches") return;
+    const decide = pairedDecision(match);
+    if (!decide()) return;
+    invoking = true;
+    let reply;
+    try { reply = await bridgeCall("Community", {action:"round-series",id:match.id,mode:match.mode}); }
+    catch { /* A failed read never authorizes a cancellation. */ }
+    finally { invoking = false; }
+    if (!decide()) return;
+    const route = !reply?.error && decide(reply?.data);
+    if (route === "series") {
+      show("community");
+      community.match(match.id);
+    } else if (route === "cancel") {
+      if (window.confirm(decisionQuestions.cancel) && decide(reply.data) === "cancel") invoke("Decision", match.id, "cancel");
+    } else {
+      ui.errorText.textContent = uiText("Die Runde hat sich geändert. Bitte prüfe die Begegnung erneut.");
+      ui.error.hidden = false;
+    }
+  }
+
   function focusMatch(match) {
     const card = ui.list.children[current.matches.indexOf(match)];
     if (!card) return;
@@ -292,6 +358,350 @@
     card.focus({preventScroll:true});
     card.scrollIntoView({block:"center",behavior:"instant"});
   }
+
+  // Only a direct command reply can move focus. A background Home event may
+  // contain several similar reservations or arrive after a page change.
+  function afterReservation({role, name, mode, server, room, claim}) {
+    const page = navigation, {auth,revision} = current;
+    return reply => {
+      if (!reply || reply !== current || reply.revision <= revision || reply.error || reply.busy ||
+          page !== navigation || activePage !== "matches" || document.hidden || !auth.accountRevision ||
+          !auth.signedIn || auth.sessionIssue || !reply.auth.signedIn || reply.auth.sessionIssue ||
+          ["accountRevision","player","portal"].some(k => auth[k] !== reply.auth[k])) return;
+      const id = claim?.id || reply.focusMatchId;
+      if (!id || !Array.isArray(reply.matches)) return;
+      const rows = reply.matches.filter(m => m.id === id);
+      const m = rows.length === 1 && rows[0];
+      if (!m || !m.game || m.mode !== mode || m.server !== server || m.room !== room || m.role !== role ||
+          (role === "host" ? m.host : m.opponent) !== auth.player ||
+          (role === "host" ? m.opponent : m.host)?.toLowerCase() !== name.toLowerCase()) return;
+      if (claim ? m.game !== claim.game || !!m.tournament !== !!claim.tournament || !view.canOpenNetwork(m, auth.player)
+                : m.tournament || !["reserved","paired","reported"].includes(m.state)) return;
+      focusMatch(m);
+    };
+  }
+
+  function reviewLobbyMatch(match, accountRevision) {
+    if (activePage !== "network" || invoking || current.busy || !current.auth.signedIn || current.auth.sessionIssue ||
+        !accountRevision || current.auth.accountRevision !== accountRevision || !current.matches?.includes(match)) return;
+    show("matches");
+    focusMatch(match);
+  }
+
+  // Network and Home snapshots arrive independently. Only the two
+  // visible report surfaces need updates, never a new portal request.
+  const guestReviews = new Set();
+  function syncGuestReviews() {
+    for (const review of guestReviews) {
+      if (!review.panel.isConnected) guestReviews.delete(review);
+      else review.sync();
+    }
+  }
+  function guestReview(m, holder, comparison) {
+    if (!["bng","roper"].includes(m.mode) || m.state !== "reported" || m.role !== "guest") return;
+    if (holder.isConnected) syncGuestReviews();
+    const panel = node("div", "report-delta guest-review");
+    panel.setAttribute("role","status");
+    panel.hidden = true;
+    holder.append(panel);
+    let shown = null, stale = false;
+    const review = {
+      panel,
+      sync() {
+        if (stale) return;
+        const next = network?.cardReview?.(m) ?? null;
+        if (next?.key === shown?.key) return;
+        // Do not silently replace what a guest was about to confirm.
+        if (shown) {
+          stale = true;
+          shown = null;
+          if (comparison) comparison.remove();
+          panel.classList.add("guest-review--warning");
+          panel.textContent = uiText("Bitte prüfe die Begegnung erneut.");
+          if (review.confirm) review.confirm.disabled = true;
+          return;
+        }
+        shown = next;
+        if (comparison && !view.compareReports(m,next)) comparison.remove();
+        panel.hidden = false;
+        panel.classList.toggle("guest-review--warning",shown.warning);
+        panel.replaceChildren(...shown.lines.map(line => node("p","",line)));
+      },
+      read() { review.sync(); return stale ? false : shown; }
+    };
+    guestReviews.add(review);
+    review.sync();
+    return review;
+  }
+
+  function reviewResult(event,match,stillHere,action="confirm",accepted) {
+    const available=()=>activePage==="network"&&!invoking&&!current.busy&&current.auth.signedIn&&
+      !current.auth.sessionIssue&&current.matches?.includes(match)&&stillHere();
+    if(event.detail>1||!available()||!["confirm","dispute"].includes(action)||
+      !view.matchActions(match).includes(action))return;
+    const report=view.confirmationReport(match,current.auth.player);
+    if(!report)return;
+    const local=network?.resultReview?.(match);
+    const question=[view.compareReports(match,local),local?.lines.join("\n"),report,decisionQuestions[action]].filter(Boolean).join("\n\n");
+    if(window.confirm(question)&&available()&&network?.resultReview?.(match)?.key===local?.key){
+      accepted?.();
+      invoke("Decision",match.id,action);
+    }
+  }
+
+  // This entry point deliberately works with no earlier result in memory.
+  // Read the personal league list only on demand, once per selected mode.
+  function currentCupCard(row, account) {
+    const auth = current.auth;
+    if (!auth?.signedIn || !auth.player || auth.sessionIssue || !Number.isSafeInteger(account) ||
+        account < 1 || account !== auth.accountRevision || !Array.isArray(current.matches) ||
+        !window.CommunityUI?.roundID(row?.id) ||
+        ![row.game,row.room,row.host,row.opponent].every(v => typeof v === "string" && v.trim()) ||
+        row.host.toLowerCase() === row.opponent.toLowerCase() ||
+        !["bng","roper"].includes(row.mode) || !["FRAG_NET","NETWORKS_333"].includes(row.server) ||
+        !["reserved","paired","reported","confirmed"].includes(row.state) ||
+        !(row.role === "host" && auth.player === row.host || row.role === "guest" && auth.player === row.opponent)) return false;
+    const rows = current.matches.filter(m => m.id === row.id);
+    return rows.length === 1 && rows[0].tournament === true && !!rows[0].appPaired === !!row.appPaired &&
+      ["game","mode","role","host","opponent","room","server","state"].every(key => rows[0][key] === row[key]);
+  }
+  function openCupCard(row, account, tournamentId) {
+    if (!currentCupCard(row, account)) return;
+    show("community");
+    const page = navigation;
+    community.tournament(row,account,() => navigation === page && !document.hidden &&
+      currentCupCard(row, account),tournamentId);
+  }
+
+  function seriesStep(m) {
+    if (m.hostState === "closed") return "";
+    if (view.canOpenNetwork(m,current.auth.player)) return "network";
+    return m.state === "reserved" && m.role === "host" && !m.appPaired &&
+      Date.parse(m.expires) > Date.now() && view.matchActions(m).includes("claim-host") ? "claim" : "";
+  }
+  // Both series entry points require a fresh Home and a separate decision.
+  // A lost claim receipt is not authority to open or to repeat the claim.
+  async function claimSeries(s, target, revision, eligible) {
+    const fresh = current;
+    const yes = window.confirm(uiText("Möchtest du diesen reservierten Host wirklich für deinen PC übernehmen?")+
+      "\n"+target.game+" · "+target.opponent+" · "+seekTerms(target));
+    if (!yes) return {cancelled:true};
+    if (current !== fresh || current.busy || invoking || !eligible(view.openSeriesCard(current,s,target))) return {};
+    const reply = await invoke("ClaimSeriesHost",target.id,revision);
+    const paired = reply && reply === current && !reply.busy && !reply.error &&
+      reply.revision > fresh.revision && view.openSeriesCard(reply,s,target);
+    if (!paired || paired.appPaired || !view.canOpenNetwork(paired,reply.auth.player)) return {error:reply?.error};
+    return {paired};
+  }
+
+  const openSeries = (() => {
+    const trigger = byId("open-series"), dialog = byId("open-series-review");
+    const list = byId("open-series-list"), dismiss = byId("open-series-close");
+    const reload = byId("open-series-reload");
+    const modes = [...dialog.querySelectorAll("[data-series-mode]")];
+    const changed = uiText("Die Runde hat sich geändert. Prüfe den Serienstand erneut.");
+    let active;
+
+    function close() {
+      active = null;
+      if (dialog.open) dialog.close();
+      list.replaceChildren();
+    }
+    function allowed() {
+      const a = current.auth;
+      return a?.signedIn && a.player && !a.sessionIssue && Number.isSafeInteger(a.accountRevision) && a.accountRevision > 0;
+    }
+    function live(review) {
+      return review && review === active && dialog.open && !document.hidden && allowed() &&
+        review.page === navigation && review.player === current.auth.player &&
+        review.portal === current.auth.portal && review.revision === current.auth.accountRevision;
+    }
+    function busy(review, pending) {
+      review.pending = pending;
+      for (const b of [...modes,reload,...list.querySelectorAll("button")])
+        b.disabled = pending || !!current.busy;
+    }
+    function step(m) {
+      if (m.tournament) return "cup";
+      return network?.canSelectSeries() ? seriesStep(m) : "";
+    }
+    function invalidate(review, message = changed) {
+      review.rows = [];
+      list.textContent = message;
+      busy(review,false);
+    }
+    function check() {
+      trigger.hidden = !allowed();
+      trigger.disabled = !!current.busy;
+      if (!active) return;
+      if (!live(active)) return close();
+      if (!active.pending) syncCards(active);
+      busy(active,active.pending);
+    }
+    function syncCards(review) {
+      for (const [i,candidate] of review.rows.entries()) {
+        const {s,m} = candidate;
+        const cardNow = view.openSeriesCard(current,s,m);
+        if (!cardNow || !!cardNow.appPaired !== !!m.appPaired) return invalidate(review);
+        // An idle guest can see the host arrive without losing the dialog.
+        // Replace only the affected row, never change a live button's action.
+        if (candidate.step !== step(cardNow) || m.state !== cardNow.state ||
+            (candidate.step === "claim" && m.expires !== cardNow.expires)) {
+          const replacement = {s,m:cardNow};
+          review.rows[i] = replacement;
+          list.children[i].replaceWith(card(review,replacement,i));
+        }
+      }
+    }
+    async function follow(review, candidate, event, intent = "card") {
+      if (!live(review) || review.pending || current.busy || invoking || event.detail > 1 ||
+          !event.currentTarget.isConnected || !review.rows.includes(candidate)) return;
+      const {s,m} = candidate;
+      const eligible = target => target && (!m.tournament || target.state === m.state &&
+        currentCupCard(target, review.revision) && !!target.appPaired === !!m.appPaired) && (intent === "card" ||
+        (step(target) === intent && !!target.appPaired === !!m.appPaired &&
+          (intent !== "claim" || target.expires === m.expires)));
+      if (!eligible(view.openSeriesCard(current,s,m))) return check();
+      const revision = current.revision;
+      busy(review,true);
+      const fresh = await invoke("Refresh");
+      if (!live(review)) return;
+      const target = fresh && fresh === current && !fresh.busy && !fresh.error &&
+        fresh.revision > revision && view.openSeriesCard(fresh,s,m);
+      if (!eligible(target)) return invalidate(review);
+      if (intent === "card") {
+        show("matches");
+        focusMatch(target);
+        return;
+      }
+      if (target.tournament) {
+        if (intent === "cup") openCupCard(target,review.revision,s.tournamentId);
+        return;
+      }
+      if (intent === "network") {
+        if (!openNetwork(target)) invalidate(review);
+        return;
+      }
+      const result = await claimSeries(s,target,review.revision,row => live(review) && eligible(row));
+      if (!live(review)) return;
+      if (result.cancelled) {
+        busy(review,false);
+        return check();
+      }
+      if (!result.paired || view.openSeriesCard(current,s,m) !== result.paired || step(result.paired) !== "network")
+        return invalidate(review,uiText(result.error) || changed);
+      const index = review.rows.indexOf(candidate);
+      busy(review,false);
+      check();
+      list.children[index]?.querySelector(".btn--primary")?.focus();
+    }
+    function card(review, candidate, index) {
+      const {s,m} = candidate;
+      const row = node("section","open-series-card");
+      const info = node("div","series-info");
+      const game = node("strong","",m.game);
+      game.id = "open-series-game-" + index;
+      info.append(game,node("span","tag",uiText("Best-of-3")));
+      if (m.tournament) info.append(node("span","tag",uiText("Turnier")));
+      const score = node("p","open-series-score",m.host+" "+s.hostWins+" : "+s.guestWins+" "+m.opponent+
+        (s.draws ? " · "+uiText("Remis")+" "+s.draws : ""));
+      const role = node("p","",(m.role === "host" ? uiText("Du bist Gastgeber") : uiText("Du bist Gast"))+
+        " · "+(s.rated ? uiText("Gewertet") : uiText("Ohne Wertung")));
+      row.append(info,score,role,node("p","meta",seekTerms(m)));
+      if (m.state === "reserved" && m.role === "guest")
+        row.append(node("p","meta",uiText("Der Gastgeber muss die Partie noch übernehmen.")));
+      const buttons = node("div","series-actions");
+      const next = candidate.step = step(m);
+      function add(label, intent, primary) {
+        const button = actionButton(label,primary ? "btn--primary" : "btn--secondary",
+          e=>follow(review,candidate,e,intent),false);
+        button.setAttribute("aria-describedby",game.id);
+        buttons.append(button);
+      }
+      add(uiText("Zur aktuellen Runde"),"card",!next);
+      if (next === "cup") add(uiText("Zum Turnier"),next,true);
+      else if (next) add(next === "network" ? uiText("Im Netzwerk öffnen") : uiText("Host übernehmen"),next,true);
+      row.append(buttons);
+      return row;
+    }
+    function choices(mode, data) {
+      if (data?.action !== "open-series") return null;
+      const {openSeries:regular = [], openCupSeries:cups = []} = data;
+      if (!Array.isArray(regular) || !Array.isArray(cups)) return null;
+      const ids = new Set(), rows = [];
+      for (const [i,s] of [...regular,...cups].entries()) {
+        const cup = i >= regular.length;
+        if (!s || s.mode !== mode || s.state !== "open" || s.paused !== false || s.bestOf !== 3 ||
+            (cup ? s.kind !== "cup" || !window.CommunityUI.roundID(s.tournamentId) || ids.has(s.tournamentId) ||
+                current.matches?.some(m => m.id === s.tournamentId)
+              : !["regular","friendly","rematch","title","formal","qualifier"].includes(s.kind) || s.tournamentId !== undefined) ||
+            typeof s.rated !== "boolean" || ![0,1].includes(s.hostWins) || ![0,1].includes(s.guestWins) ||
+            !Number.isSafeInteger(s.draws) || s.draws < 0 ||
+            (s.id === s.matchId && (s.hostWins || s.guestWins || s.draws)) ||
+            !window.CommunityUI.roundID(s.id) || !window.CommunityUI.roundID(s.matchId) ||
+            ids.has(s.id) || ids.has(s.matchId)) return null;
+        if (cup) ids.add(s.tournamentId);
+        ids.add(s.id);
+        ids.add(s.matchId);
+        const m = view.openSeriesCard(current,s);
+        if (!m) return null;
+        rows.push({s,m});
+      }
+      return rows;
+    }
+    async function load(mode, refresh = false) {
+      const review = active;
+      if (!live(review) || review.pending || invoking || current.busy) return;
+      review.mode = mode;
+      review.rows = [];
+      for (const b of modes) b.setAttribute("aria-pressed",String(b.dataset.seriesMode === mode));
+      list.textContent = uiText("Serienstand wird geprüft …");
+      busy(review,true);
+      try {
+        if (refresh) {
+          const fresh = await invoke("Refresh");
+          if (!live(review)) return;
+          if (!fresh || fresh !== current || fresh.error || fresh.busy) {
+            list.textContent = changed;
+            return;
+          }
+        }
+        const reply = await bridgeCall("Community",{action:"open-series",mode,accountRevision:review.revision});
+        if (!live(review)) return;
+        const rows = !reply?.error && choices(mode,reply?.data);
+        if (!rows) {
+          list.textContent = uiText(reply?.error) || changed;
+          return;
+        }
+        review.rows = rows;
+        if (rows.length) list.replaceChildren(...rows.map((r,i)=>card(review,r,i)));
+        else list.textContent = uiText("Keine laufende Best-of-3-Serie in diesem Modus.");
+      } catch {
+        if (live(review)) list.textContent = uiText("Für diese Runde ist kein Serienstand verfügbar.");
+      } finally {
+        if (live(review)) busy(review,false);
+      }
+    }
+    trigger.onclick = event => {
+      if (!allowed() || active || document.hidden || current.busy || invoking || event.detail > 1) return;
+      const {accountRevision:revision,player,portal} = current.auth;
+      active = {revision,player,portal,page:navigation,rows:[]};
+      dialog.showModal();
+      dismiss.focus();
+      const hasGame = mode => current.matches?.some(m => view.openSeriesCard(current,
+        {mode,id:m.id,matchId:m.id,kind:m.tournament ? "cup" : "regular"}));
+      load(!hasGame("bng") && hasGame("roper") ? "roper" : "bng");
+    };
+    for (const b of modes) b.onclick = e => {
+      if (e.detail <= 1 && active?.mode !== b.dataset.seriesMode) load(b.dataset.seriesMode);
+    };
+    reload.onclick = e => { if (active && e.detail <= 1) load(active.mode,true); };
+    dismiss.onclick = close;
+    dialog.oncancel = e => { e.preventDefault(); close(); };
+    dialog.onclose = () => { if (!dialog.open) close(); };
+    document.addEventListener("visibilitychange", () => { if (document.hidden) close(); });
+    return {check,close};
+  })();
 
   // Community resolves the round from the current Home snapshot. Accept
   // only that exact card, even when the list was reordered after loading.
@@ -326,6 +736,16 @@
     }
   });
 
+  // Narrower windows wrap the forms above the chooser. Keep only the
+  // focused choice in view if the whole panel no longer fits.
+  window.addEventListener("resize", () => {
+    if (!rematchChoice || activePage !== "matches" || document.hidden) return;
+    const panel = byId("rematch-choices"), focus = document.activeElement;
+    if (panel.hidden || !panel.contains(focus)) return;
+    const target = panel.getBoundingClientRect().height <= innerHeight ? panel : focus;
+    target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  });
+
   function currentChoices(choice) {
     if (!choice || choice !== rematchChoice || activePage !== "matches" ||
         choice.owner !== lostInvitations || !current.auth.signedIn) return [];
@@ -335,21 +755,261 @@
     return rows;
   }
 
-  function linkedRematch(expected, format, accountRevision) {
-    if (activePage !== "community" || invoking || current.busy || !current.auth?.signedIn ||
-        !Number.isSafeInteger(accountRevision) || accountRevision < 1 ||
-        current.auth.accountRevision !== accountRevision || ![1,3].includes(format)) return false;
+  function seriesSource(expected, accountRevision) {
+    if (!current.auth?.signedIn || current.auth.sessionIssue || !Number.isSafeInteger(accountRevision) ||
+        accountRevision < 1 || current.auth.accountRevision !== accountRevision) return null;
     const rows = current.matches?.filter(m => m.id === expected.id);
     const source = rows?.length === 1 && rows[0];
-    if (!source || source.tournament || source.state !== "confirmed" ||
-        ["game","mode","role","host","opponent","server","room"].some(k => source[k] !== expected[k])) return false;
+    if (!source || source.tournament || source.state !== "confirmed" || !!source.appPaired !== !!expected.appPaired ||
+        !(source.role === "host" && source.host === current.auth.player ||
+          source.role === "guest" && source.opponent === current.auth.player) ||
+        ["game","mode","role","host","opponent","server","room","winner"].some(k => source[k] !== expected[k])) return null;
+    return source;
+  }
+  function linkedRematch(expected, format, accountRevision) {
+    if (activePage !== "community" || invoking || current.busy || ![1,3].includes(format)) return false;
+    const source = seriesSource(expected, accountRevision);
+    if (!source) return false;
     rematch(source, { format, accountRevision });
     return true;
+  }
+
+  // Keep the result or Home card underneath the dialog. The series read may
+  // publish new snapshots before its reply, so re-resolve by ID, not DOM node.
+  const seriesDialog = byId("series-review");
+  let seriesReview;
+  const seriesAndroid = window.CommunityUI?.androidPairing?.(seriesDialog,{
+    invoke:bridgeCall, snapshot:()=>current, navigation:()=>navigation, scheduleHome,
+    blocked:()=>invoking || !seriesDialog.open || !seriesReview || seriesReview.pending,
+    notify:error=>seriesReview?.changed?.(error)
+  });
+  const readingNextCode = () => seriesAndroid?.reading() || seriesAndroid?.visible();
+  function closeSeriesReview() {
+    if (!seriesReview) return;
+    seriesReview = null;
+    seriesAndroid?.retire();
+    if (seriesDialog.open) seriesDialog.close();
+    seriesDialog.replaceChildren();
+  }
+  function checkSeriesReview() {
+    if (seriesReview && !seriesReview.source()) closeSeriesReview();
+    else seriesReview?.syncNext?.();
+  }
+  seriesDialog.oncancel = event => { event.preventDefault(); closeSeriesReview(); };
+  seriesDialog.onclose = () => { if (!seriesDialog.open) closeSeriesReview(); };
+  document.addEventListener("visibilitychange", () => { if (document.hidden) closeSeriesReview(); });
+
+  // The completed round stays visible until the player explicitly chooses
+  // the verified successor. Never derive a match ID from the score or name.
+  function resultNext(review, source, data, fallback, live) {
+    const s = data.series;
+    const bngGuest = source.mode === "bng" && source.role === "guest";
+    if (!fallback || data.nextRoundReady !== true || !s || s.state !== "open" || s.paused !== false ||
+        (s.kind !== "regular" && !(s.kind === "rematch" && s.rated === true)) ||
+        (source.appPaired && !bngGuest) || s.bestOf !== 3 || s.mode !== source.mode || typeof s.rated !== "boolean" ||
+        ![0,1].includes(s.hostWins) || ![0,1].includes(s.guestWins) || !Number.isSafeInteger(s.draws) || s.draws < 0 ||
+        !window.CommunityUI.roundID(s.id) || !window.CommunityUI.roundID(s.matchId) ||
+        s.id === s.matchId || s.matchId === source.id || (s.id !== source.id) !== (data.previousRound === true) ||
+        data.lastRoundRematch || data.canCancelPaired || s.tournamentId != null) return;
+    const initial = view.openSeriesCard(current,s);
+    if (!initial || initial.game === source.game ||
+        ["role","host","opponent","server","room"].some(k=>initial[k] !== source[k])) return;
+    function resolve() {
+      const row = view.openSeriesCard(current,s,initial);
+      if (!row || !["paired","reserved"].includes(row.state) || row.seconds != null || row.pcSeconds != null ||
+          row.hostState === "closed" || row.hostState === "playing" || row.winner != null || row.pcWinner != null ||
+          !(Date.parse(row.expires) > Date.now()) || current.reports?.some(r=>r.matchId === row.id)) return;
+      if (row.appPaired && !(bngGuest && row.appPaired === true && row.state === "paired")) return;
+      if (row.state === "reserved") {
+        const action = row.role === "host" ? "claim-host" : "cancel";
+        if (row.hostState || row.hostUntil || row.actions?.length !== 1 || row.actions[0] !== action) return;
+        return row;
+      }
+      // The previous round's pairing grants no rights for the next one.
+      // BnG observes both players. Roper only grants the role-specific action.
+      if (source.appPaired || row.appPaired || s.kind === "rematch") {
+        const required = [row.role === "host" ? "host-presence" : "cancel"];
+        if (row.mode === "bng") required.push("observe");
+        if (!Array.isArray(row.actions) || row.actions.length !== required.length ||
+            !required.every(action=>row.actions.includes(action))) return;
+        if ((row.hostState || row.hostUntil) &&
+            !(row.hostState === "waiting" && Date.parse(row.hostUntil) > Date.now())) return;
+      }
+      return seriesStep(row) ? row : null;
+    }
+    if (!resolve()) return;
+    const block = node("section","open-series-card");
+    block.id = "series-next";
+    const info = node("div","series-info"), title = node("strong","",initial.game);
+    title.id = "series-next-game";
+    info.append(title,node("span","tag",uiText("Nächste Runde")));
+    const pairing = node("div","series-info");
+    const host = node("span","meta",uiText("Gastgeber")+" · "+initial.host);
+    const status = node("span","");
+    host.id = "series-next-host";
+    status.id = "series-next-status";
+    pairing.append(host,status);
+    const description = [title.id,host.id,status.id].join(" ");
+    const buttons = node("div","series-actions");
+    fallback.replaceWith(block);
+    fallback.classList.add("btn--secondary");
+    buttons.append(fallback);
+    block.append(info,pairing,buttons);
+    let displayed;
+    function changed(error) {
+      seriesAndroid?.retire();
+      review.syncNext = null;
+      review.pending = false;
+      block.replaceChildren(node("p","meta",uiText(error) || uiText("Die Runde hat sich geändert. Prüfe den Serienstand erneut.")));
+    }
+    function matches(row, candidate) {
+      return row && row.state === candidate.state && row.expires === candidate.expires &&
+        !!row.appPaired === !!candidate.appPaired;
+    }
+    async function advance(event, candidate) {
+      const button = event.currentTarget;
+      if (event.detail > 1 || review.pending || readingNextCode() || !live() || invoking || current.busy || !button.isConnected ||
+          button !== displayed?.button || !matches(resolve(),candidate)) return;
+      const before = current.revision;
+      review.pending = true;
+      fallback.disabled = button.disabled = true;
+      const fresh = await invoke("Refresh");
+      if (!live()) return;
+      const target = resolve();
+      if (!fresh || fresh !== current || fresh.error || fresh.busy || fresh.revision <= before ||
+          !matches(target,candidate)) return changed(fresh?.error);
+      if (target.state === "paired") {
+        const page = navigation, {accountRevision,portal} = fresh.auth;
+        closeSeriesReview();
+        await network.continueSeries(target,()=>page === navigation && activePage === "network" &&
+          !invoking && !current.busy && !current.error && current.auth.portal === portal &&
+          seriesSource(source,accountRevision) && matches(resolve(),target));
+        return;
+      }
+      const result = await claimSeries(s,target,fresh.auth.accountRevision,
+        row=>live() && row === resolve() && matches(row,candidate));
+      if (!live()) return;
+      if (!result.cancelled && (!result.paired || result.paired !== resolve())) return changed(result.error);
+      review.pending = false;
+      sync();
+      displayed?.button?.focus();
+    }
+    function sync() {
+      if (review.pending) return;
+      const row = resolve();
+      const refocus = seriesAndroid?.visible() || displayed?.code === document.activeElement;
+      seriesAndroid?.update();
+      if (!row || displayed && !matches(row,displayed.row) &&
+          !(displayed.row.state === "reserved" && row.state === "paired")) return changed();
+      fallback.disabled = !!current.busy;
+      if (!displayed || !matches(row,displayed.row)) {
+        // The host can change devices between rounds. Only describe the
+        // verified successor, even while the old result is still visible.
+        const reserved = row.state === "reserved";
+        status.className = reserved ? "badge badge--coupled" : "badge badge--paired";
+        status.textContent = reserved ? uiText("Reserviert") : row.appPaired === true ?
+          uiText("Android gekoppelt") : row.appPaired === false ? uiText("PC gekoppelt") : uiText("Gekoppelt");
+        const intent = seriesStep(row);
+        const button = intent ? actionButton(uiText(intent === "claim" ? "Host übernehmen" : "Im Netzwerk öffnen"),
+          "btn--primary", e=>advance(e,row),false) : null;
+        button?.setAttribute("aria-describedby",description);
+        const code = bngGuest && row.state === "reserved" && seriesAndroid?.offer(row,null,
+          ()=>live() && !review.pending && matches(resolve(),row));
+        if (code) {
+          code.className = "btn btn--secondary";
+          code.setAttribute("aria-describedby",description);
+        }
+        buttons.replaceChildren(button || node("p","meta",uiText("Der Gastgeber muss die Partie noch übernehmen.")),
+          ...(code ? [code] : []),fallback);
+        displayed = {row,button,code};
+        if (refocus) button?.focus();
+      }
+      if (displayed.button) displayed.button.disabled = !!current.busy;
+      if (displayed.code) displayed.code.disabled = !!current.busy || !!seriesAndroid.reading();
+    }
+    review.changed = changed;
+    review.syncNext = sync;
+    sync();
+  }
+
+  async function reviewSeries(m, stillHere) {
+    const {accountRevision,portal} = current.auth, page = navigation;
+    if (seriesReview || current.busy || invoking || !seriesSource(m,accountRevision)) return;
+    const scope = activePage === "network" && network?.seriesResultScope(m.id);
+    const review = {source:() => page === navigation && stillHere() && portal === current.auth.portal &&
+      (!scope || scope === network?.seriesResultScope(m.id)) &&
+      seriesSource(m,accountRevision)};
+    seriesReview = review;
+    const live = () => seriesReview === review && seriesDialog.open && !document.hidden && review.source();
+    const available = () => !review.pending && !readingNextCode() && !invoking && !current.busy && live();
+    const head = node("div","pane__head");
+    const title = node("h2","tape",uiText("Serie & Revanche"));
+    title.id = "series-title";
+    const close = actionButton(uiText("Schließen"), "btn--secondary btn--small", closeSeriesReview, false);
+    head.append(title,close);
+    const game = node("strong","",m.game), place = node("p","",seekTerms(m));
+    game.id = "series-game";
+    place.id = "series-place";
+    const details = node("div","");
+    details.append(game,place,node("p","",m.role === "host" ? uiText("Du bist Gastgeber") : uiText("Du bist Gast")));
+    const output = node("div","community-series-out",uiText("Serienstand wird geprüft …"));
+    output.setAttribute("role","status");
+    seriesDialog.replaceChildren(head,details,output);
+    seriesDialog.showModal();
+    close.focus();
+    let reply;
+    try { reply = await bridgeCall("Community",{action:"round-series",id:m.id,mode:m.mode,...(scope ? {accountRevision} : {})}); }
+    catch { /* Keep the original card and never substitute another invitation. */ }
+    if (!live()) return;
+    const data = reply?.data;
+    if (reply?.error || data?.id !== m.id || data.action !== "round-series") {
+      output.textContent = uiText(reply?.error) || uiText("Das Portal liefert für diese Runde keinen eindeutigen Serienstand.");
+      return;
+    }
+    output.replaceChildren();
+    const fallback = window.CommunityUI.renderSeries(m, data, output, available, format => {
+      const source = available();
+      if (!source || ![1,3].includes(format)) return;
+      closeSeriesReview();
+      rematch(source,{format,accountRevision,scope});
+    }, async resolve => {
+      if (!available()) return;
+      const fresh = await invoke("Refresh");
+      if (!live()) return;
+      const row = fresh && fresh === current && !fresh.error && !fresh.busy && resolve(fresh.matches);
+      if (!row) {
+        output.textContent = uiText("Die Runde hat sich geändert. Prüfe den Serienstand erneut.");
+        return;
+      }
+      show("matches");
+      focusMatch(row);
+    });
+    if (scope) resultNext(review,m,data,fallback,live);
+  }
+
+  function rematchButtons(box, m, stillHere) {
+    if (m?.state !== "confirmed" || m.tournament) return;
+    const ready = event => event.detail <= 1 && event.currentTarget.isConnected && !document.hidden &&
+      !invoking && !current.busy && !current.auth.sessionIssue && current.matches?.includes(m) && stillHere();
+    if (window.CommunityUI?.roundID(m.id) && ["bng","roper"].includes(m.mode) &&
+        ["android","pc","draw"].includes(m.winner) && m.game && m.room &&
+        ["FRAG_NET","NETWORKS_333"].includes(m.server) && m.host && m.opponent &&
+        m.host.toLowerCase() !== m.opponent.toLowerCase() && seriesSource(m,current.auth.accountRevision)) {
+      box.append(actionButton(uiText("Serie & Revanche"), "btn--small", event => {
+        if (ready(event)) reviewSeries(m,stillHere);
+      }, !!current.busy));
+    }
+    const separate = actionButton(uiText("Separate Einladung als Gast"), "btn--secondary", event => {
+      if (ready(event)) rematch(m);
+    }, !!current.busy || !!current.auth.sessionIssue);
+    separate.title = uiText("Diese Einladung ist unabhängig von der bisherigen Serie.");
+    box.append(separate);
   }
   async function rematch(previous, linked) {
     if (invoking || current.busy || !current.auth.signedIn || previous?.state !== "confirmed" ||
         previous.tournament || !current.matches?.includes(previous)) return;
-    if (activePage !== "matches") show("matches");
+    const scope = linked?.scope;
+    if (!scope && activePage !== "matches") show("matches");
     clearRematch();
     const page = navigation, owner = lostInvitations, revision = current.revision;
     const reply = linked ? await invoke("LinkedRematch",previous.id,linked.format,linked.accountRevision) :
@@ -358,6 +1018,15 @@
         reply.revision <= revision || !reply.auth.signedIn || reply.busy) return;
     const rows = view.rematchCandidates(previous,reply.rematch,reply.matches,reply.auth.player);
     if (!rows.length) return;
+    if (scope) {
+      if (activePage !== "network" || document.hidden || scope !== network.seriesResultScope(previous.id) ||
+          !seriesSource(previous,linked.accountRevision)) return;
+      // Only the caller's receipt identifies the requested league rematch.
+      // Unverified responses still require manual inspection in Matches.
+      if (rows.length === 1 && !reply.rematch.unverified && rows[0].role === "guest" &&
+          network.showReturn(previous,rows[0],scope)) return;
+      show("matches");
+    }
     if (rows.length === 1 && !reply.rematch.unverified) {
       focusMatch(rows[0]);
       return;
@@ -384,15 +1053,23 @@
   }
 
   function matchCard(match, busy, deliveryReports) {
-    const actions = view.matchActions(match);
+    // Some portal versions keep offering "observe" after a guest has
+    // already reported. An outstanding guest decision needs a review,
+    // never a new observer for a different game played on the same PC.
+    const guestReported = match.mode === "bng" && match.role === "guest" &&
+      (match.pcWinner != null || deliveryReports.some(r => r.matchId === match.id &&
+        r.guestGame && r.guestGame === match.game));
+    const actions = view.matchActions(match).filter(action => action !== "observe" || !guestReported);
     const item = node("li", `match-card${actions.length ? " match-card--action" : ""}`);
     const head = node("div", "match-card__head");
     const title = node("div", "match-card__title");
     title.append(node("h3", "", match.game || uiText("BnG-Begegnung")));
     const badges = node("div", "match-card__badges");
-    badges.append(node("span", badgeClass(match.state), uiText(match.stateText) || match.state || uiText("Unbekannt")));
+    const state = match.state === "reported" && actions.includes("confirm")
+      ? uiText("Bestätigung des Gasts ausstehend") : uiText(match.stateText);
+    badges.append(node("span", badgeClass(match.state), state || match.state || uiText("Unbekannt")));
     badges.append(node("span", match.mode === "roper" ? "mode mode--roper" : "mode", view.modeText(match.mode)));
-    if (actions.length) badges.append(node("span", "badge badge--action", uiText("Handlungsbedarf")));
+    if (actions.length) badges.append(node("span", "badge badge--action ic-alert", uiText("Handlungsbedarf")));
     title.append(badges);
     head.append(title, node("span", "badge badge--pc", uiText(match.roleText) || uiText("Unbekannte Rolle")));
 
@@ -400,7 +1077,7 @@
     facts.append(
       fact(uiText("Server"), match.serverText || view.serverText(match.server)),
       fact(uiText("Raum"), match.room),
-      fact(uiText("Gast / PC-Spieler"), match.opponent),
+      fact(uiText("Gast"), match.opponent),
       fact(uiText("Gastgeber"), match.host),
       fact(uiText("Gültig bis"), view.formatTime(match.expires)),
       fact(uiText("App gekoppelt"), match.appPaired ? uiText("Ja") : uiText("Nein"))
@@ -409,7 +1086,7 @@
     const hostReport = node("section", "report-card");
     hostReport.append(node("h4", "", uiText("Host-Meldung")), node("p", "", uiText(match.hostReport) || uiText("Noch keine Meldung")));
     const pcReport = node("section", "report-card report-card--pc");
-    pcReport.append(node("h4", "", uiText("PC-Meldung")), node("p", "", uiText(match.pcReport) || uiText("Noch keine Meldung")));
+    pcReport.append(node("h4", "", uiText("Gastmeldung")), node("p", "", uiText(match.pcReport) || uiText("Noch keine Meldung")));
     // Go supplies only this account's deliveries. Check the role on this
     // exact card as well, since one player may host and visit different games.
     const self = current.auth.signedIn && current.auth.player?.toLowerCase();
@@ -419,42 +1096,74 @@
     if (self && host && guest && host !== guest && ownReport && match.id) {
       const deliveries = deliveryReports.filter(entry => entry.matchId === match.id);
       if (deliveries.length === 1 && !(ownReport === pcReport && deliveries[0].receipt === "host-disputed")) {
-        ownReport.append(node("small", "runtime-report", `${uiText("Desktop: ")}${uiText(deliveries[0].statusText)}`));
+        ownReport.append(node("small", "runtime-report", `${uiText("Desktop: ")}${view.reportStatus(deliveries[0])}`));
       }
     }
     reports.append(hostReport, pcReport);
     const comparison = view.compareReports(match);
-    if (comparison) reports.append(node("p","report-delta",comparison));
+    const delta = comparison && node("p","report-delta",comparison);
+    if (delta) reports.append(delta);
+    const review = guestReview(match,reports,delta);
 
     const hostFacts = node("dl", "host-facts");
     hostFacts.append(fact(uiText("Hoststatus"), uiText(match.hostStateText) || uiText("Kein Hoststatus")));
     if (view.hasHostExpiry(match)) hostFacts.append(fact(uiText("Hoststatus gültig bis"), view.formatTime(match.hostUntil)));
 
     const buttons = node("div", "actions match-actions");
-    if (match.tournament) buttons.append(node("span","tag",uiText("Turnier")));
-    else if (match.state === "confirmed") {
-      buttons.append(actionButton(uiText("Revanche als Gast"), "", () => item.isConnected && rematch(match), busy));
+    if (match.tournament) {
+      buttons.append(node("span","tag",uiText("Turnier")));
+      const account = current.auth.accountRevision;
+      if (currentCupCard(match,account)) buttons.append(actionButton(uiText("Zum Turnier"), "btn--secondary", event => {
+        if (event.detail > 1 || invoking || current.busy || !item.isConnected || document.hidden ||
+            activePage !== "matches" || !current.matches.includes(match)) return;
+        openCupCard(match,account);
+      }, busy));
     }
-    if (view.canOpenNetwork(match, current.auth.player)) {
+    else if (match.state === "confirmed") {
+      rematchButtons(buttons,match,() => activePage === "matches");
+    }
+    if (!guestReported && view.canOpenNetwork(match, current.auth.player)) {
       buttons.append(actionButton(uiText("Im Netzwerk öffnen"), "", () => item.isConnected && openNetwork(match), busy));
     }
     for (const action of actions) {
       if (action === "claim-host") {
-        buttons.append(actionButton(uiText("Host übernehmen"), "", () => {
-          if (window.confirm(uiText("Möchtest du diesen reservierten Host wirklich für deinen PC übernehmen?"))) invoke("ClaimHost", match.id);
+        buttons.append(actionButton(uiText("Host übernehmen"), "", event => {
+          const available = () => item.isConnected && activePage === "matches" && !invoking && !current.busy &&
+            current.auth.signedIn && !current.auth.sessionIssue && current.auth.player === match.host &&
+            match.role === "host" && match.state === "reserved" && current.matches.includes(match) &&
+            current.matches.filter(row => row.id === match.id).length === 1;
+          if (event.detail > 1 || !available() ||
+              !window.confirm(uiText("Möchtest du diesen reservierten Host wirklich für deinen PC übernehmen?")) || !available()) return;
+          const focus = afterReservation({...match, name:match.opponent, claim:match});
+          invoke("ClaimHost", match.id).then(focus);
         }, busy));
       } else if (action === "observe") {
-        buttons.append(actionButton(uiText("Diese Runde beobachten"), "", () => invoke("StartObservation", match.id), busy));
+        buttons.append(actionButton(uiText("Diese Runde beobachten"), "", event => {
+          if (event.detail <= 1 && item.isConnected && activePage === "matches" && current.matches.includes(match))
+            invoke("StartObservation", match.id);
+        }, busy));
       } else if (action === "host-presence") {
         buttons.append(actionButton(uiText("Host wartet jetzt im Spiel"), "", () => {
           if (window.confirm(uiText("Bist du jetzt als dieser PC-Host im Spiel und wartest auf den Gast?"))) invoke("ConfirmHostWaiting", match.id);
         }, busy));
+      } else if (action === "cancel" && match.state === "paired") {
+        buttons.append(actionButton(uiText("Abbruch prüfen"), "btn--secondary", event => {
+          if (item.isConnected && event.detail <= 1) checkInterruption(match);
+        }, busy || !pairedDecision(match)()));
       } else {
-        buttons.append(actionButton(decisionLabels[action], action === "cancel" ? "btn--danger" : "", () => {
-          if (invoking || current.busy) return;
-          const question = action === "confirm" && comparison ? comparison + "\n\n" + decisionQuestions[action] : decisionQuestions[action];
-          if (window.confirm(question)) invoke("Decision", match.id, action);
-        }, busy));
+        const report = action === "confirm" && view.confirmationReport(match, current.auth.player);
+        const control = actionButton(decisionLabels[action], action === "cancel" ? "btn--danger" : "", event => {
+          const available = () => !invoking && !current.busy && item.isConnected && activePage === "matches" &&
+            current.auth.signedIn && !current.auth.sessionIssue && current.matches.includes(match) &&
+            current.matches.filter(row => row.id === match.id).length === 1;
+          if (event.detail > 1 || !available()) return;
+          const local = report ? review?.read() : null;
+          if (local === false) return;
+          const question = report ? [view.compareReports(match,local),local?.lines.join("\n"),report,decisionQuestions[action]].filter(Boolean).join("\n\n") : decisionQuestions[action];
+          if (window.confirm(question) && available() && (!report || review?.read() === local)) invoke("Decision", match.id, action);
+        }, busy || (action === "confirm" && !report));
+        if (review && action === "confirm") review.confirm = control;
+        buttons.append(control);
       }
     }
     buttons.append(actionButton(uiText("Details & Meldung"), "btn--secondary", () => {show("community");community.match(match.id);}, busy));
@@ -470,10 +1179,10 @@
 
   // A Home refresh can reorder the list. Only the same player's unique
   // offer, renewal, format and login may keep a pending confirmation.
-  function sameSeek({seek, host, portal, revision}) {
+  function sameSeek({seek, host, portal, revision, lobby}) {
     const a = current.auth;
     if (current.busy || !a.signedIn || a.sessionIssue || a.player !== host || a.portal !== portal ||
-        a.accountRevision !== revision || !Array.isArray(current.seeking)) return false;
+        a.accountRevision !== revision || !Array.isArray(current.seeking) || (lobby && !lobby.current())) return false;
     const rows = current.seeking.filter(s => s && (s.player === seek.player ||
       (typeof s.name === "string" && s.name.toLowerCase() === seek.name.toLowerCase())));
     return rows.length === 1 && ["player","name","mode","server","room","renewed","checked","bestOf","accountRevision"]
@@ -486,6 +1195,7 @@
     if (seekDialog.open) seekDialog.close();
     seekDialog.replaceChildren();
     if (restore && sameSeek(choice)) {
+      if (choice.lobby) return choice.lobby.restore();
       const rows = view.publicSeeking(current.seeking, choice.host);
       const index = rows.findIndex(s => s.player === choice.seek.player);
       ui.seekingList.children[index]?.querySelector("button")?.focus();
@@ -494,6 +1204,13 @@
   seekDialog.oncancel = event => { event.preventDefault(); closeSeek(true); };
   seekDialog.onclose = () => { if (!seekDialog.open) closeSeek(); };
   document.addEventListener("visibilitychange", () => { if (document.hidden) closeSeek(); });
+
+  // Network snapshots can invalidate a seat without a new portal snapshot.
+  function checkLobbySeek() {
+    if (!seekChoice?.lobby || sameSeek(seekChoice)) return false;
+    closeSeek();
+    return true;
+  }
 
   function reviewSeek(choice) {
     const {seek,host,revision} = choice;
@@ -513,7 +1230,7 @@
     condition.id = "seek-condition";
     const actions = node("div", "actions");
     const active = () => seekChoice === choice && seekDialog.open && seekDialog.contains(actions) &&
-      !invoking && activePage === "matches" && !document.hidden && sameSeek(choice);
+      !invoking && activePage === (choice.lobby ? "network" : "matches") && !document.hidden && sameSeek(choice);
     const cancel = actionButton(uiText("Abbrechen"), "", () => { if (active()) closeSeek(true); });
     seekDialog.replaceChildren(title, terms, roles, condition);
     if (pick) {
@@ -550,7 +1267,10 @@
         if (event.detail > 1 || !active()) return;
         const expected = legacy ? seek : {...seek, bestOf:choice.bestOf, accountRevision:revision};
         closeSeek();
-        if (sameSeek(choice)) invoke("AcceptSeek", host, expected, legacy);
+        if (sameSeek(choice)) {
+          const finish = choice.lobby?.finish || afterReservation({...seek, role:"host"});
+          invoke("AcceptSeek", host, expected, legacy).then(finish);
+        }
       });
       commit.setAttribute("aria-describedby", "seek-place seek-roles seek-length seek-condition");
       actions.append(cancel, commit);
@@ -560,9 +1280,7 @@
     title.focus();
   }
 
-  function seekCard(seek, busy, host) {
-    const item = node("li", "lobby-card");
-    const body = node("div", "lobby-card__body");
+  function seekOffer(seek, host) {
     const choice = {seek:{...seek}, host, portal:current.auth.portal, revision:current.auth.accountRevision, bestOf:seek.bestOf};
     const known = seekFormat(seek.bestOf);
     const invalid = !known && seek.bestOf !== undefined;
@@ -572,6 +1290,33 @@
       ["bng","roper"].includes(seek.mode) && ["FRAG_NET","NETWORKS_333"].includes(seek.server) &&
       (!seek.checked || (Number.isSafeInteger(choice.revision) && choice.revision > 0 &&
         (seek.accountRevision === undefined || seek.accountRevision === choice.revision))) && sameSeek(choice);
+    return {choice, known, invalid, allowed};
+  }
+
+  // Only a checked request at this exact location can be accepted from
+  // the player list. Other requests remain on the full search page.
+  function lobbySeek(name, server, room) {
+    const host = current.auth.player;
+    const seek = view.publicSeeking(current.seeking, host).find(row => row.name.toLowerCase() === name.toLowerCase());
+    if (seek?.checked !== true || seek.server !== server || seek.room !== room) return;
+    const {choice, known, allowed} = seekOffer(seek, host);
+    if (!allowed) return;
+    return {
+      key:[seek.player,seek.name,seek.mode,seek.server,seek.room,seek.renewed,seek.bestOf,seek.accountRevision],
+      terms:view.modeText(seek.mode) + " · " + (known || uiText("Partielänge vor der Zusage wählen")),
+      open(lobby) {
+        const next = {...choice,lobby};
+        if (activePage !== "network" || invoking || seekChoice || document.hidden || !sameSeek(next)) return;
+        seekChoice = next;
+        reviewSeek(next);
+      }
+    };
+  }
+
+  function seekCard(seek, busy, host) {
+    const item = node("li", "lobby-card");
+    const body = node("div", "lobby-card__body");
+    const {choice, known, invalid, allowed} = seekOffer(seek, host);
     body.append(node("h3", "", seek.name), node("p", "", seekTerms(seek)),
       node("small", "", invalid ? uiText("Unbekannte Partielänge. Annahme gesperrt.") : seek.checked ?
         known || uiText("Partielänge vor der Zusage wählen") : (known ? known + " · " : "") + uiText("Partielänge nicht garantiert")));
@@ -597,14 +1342,222 @@
     return item;
   }
 
-  function renderOwnSeek(ownSeek) {
-    const active = !!ownSeek;
+  const seekChanged = "Deine Suche hat sich geändert. Prüfe den aktuellen Stand.";
+  const seekUnconfirmed = "Die Änderung ist nicht bestätigt. Aktualisiere deine Suche, bevor du es erneut versuchst.";
+  let own = {};
+  const seekDescription = s => seekTerms(s) + " · " + (seekFormat(s.bestOf) || uiText("Partielänge unbekannt"));
+  const seekFields = () => ({mode:ui.seekMode.value, server:ui.seekServer.value,
+    room:ui.seekRoom.value, bestOf:Number(ui.seekFormat.value)});
+  const sameTerms = (a,b) => ["mode","server","room","bestOf"].every(k => a[k] === b[k]);
+
+  function adoptSeek(s) {
+    ui.seekMode.value = s?.mode || "bng";
+    ui.seekServer.value = s?.server || "FRAG_NET";
+    ui.seekRoom.value = s?.room || "";
+    // A legacy search with no length requires an explicit selection.
+    ui.seekFormat.value = s ? String(s.bestOf ?? "") : "1";
+    own.dirty = own.conflict = false;
+  }
+  function ownControls() {
+    const {auth,busy} = current;
+    const locked = busy || !!own.pending || !auth.signedIn || !!auth.sessionIssue;
+    const refresh = !!(own.invalid || own.uncertain || own.stale);
+    const unavailable = locked || refresh;
+    const blocked = unavailable || own.conflict || !Number.isSafeInteger(auth.accountRevision) || auth.accountRevision < 1;
+    for (const field of [ui.seekMode,ui.seekServer,ui.seekRoom,ui.seekFormat]) field.disabled = !!unavailable;
+    ui.seekButton.disabled = !!blocked || !seekFormat(Number(ui.seekFormat.value));
+    ui.stopSeekButton.hidden = !current.ownSeek || !!own.invalid;
+    ui.stopSeekButton.disabled = !!blocked || ui.stopSeekButton.hidden;
+    const reason = own.uncertain ? seekUnconfirmed : seekChanged;
+    ui.seekNotice.hidden = !refresh && !own.conflict && (!own.changed || current.error === reason);
+    ui.seekNotice.querySelector("p").textContent = uiText(reason);
+    ui.seekNotice.querySelector("p").hidden = current.error === reason;
+    byId("own-seek-reload").hidden = !refresh;
+    byId("own-seek-reload").disabled = locked;
+    for (const id of ["own-seek-reset","own-seek-keep"]) {
+      byId(id).hidden = refresh || !own.conflict;
+      byId(id).disabled = !!unavailable;
+    }
+    ui.seekLobby.hidden = !own.lobby || !!blocked;
+    ui.seekLobby.querySelector("p").textContent = own.lobby ?
+      view.serverText(own.lobby.server) + " · " + own.lobby.room : "";
+  }
+
+  function renderOwnSeek(s, reset) {
+    if (reset) { own = {}; adoptSeek(null); }
+    const {auth,ownSeekRevision} = current;
+    // A portal that has supplied a revision cannot silently switch back to
+    // unguarded writes in this session. Even an empty listing has a revision.
+    own.versioned ||= ownSeekRevision !== undefined;
+    const invalidRevision = own.versioned && (typeof ownSeekRevision !== "string" || !/^[0-9a-f]{32}$/.test(ownSeekRevision));
+    // Home binds ownSeek to the signed-in account. The portal can omit name and ID.
+    own.invalid = invalidRevision || s && (!auth.signedIn ||
+      (s.name !== undefined && s.name !== "" && (typeof s.name !== "string" || s.name.toLowerCase() !== auth.player?.toLowerCase())) ||
+      (s.player !== undefined && (!Number.isSafeInteger(s.player) || s.player < 0)) ||
+      !Number.isSafeInteger(s.renewed) || s.renewed < 1 ||
+      !["bng","roper"].includes(s.mode) || !["NETWORKS_333","FRAG_NET"].includes(s.server) ||
+      typeof s.room !== "string" || !s.room.trim() || (s.bestOf !== undefined && !seekFormat(s.bestOf)) ||
+      (s.accountRevision !== undefined && s.accountRevision !== auth.accountRevision));
+    const active = !!s && !own.invalid;
+    const previous = own.last?.previous;
+    if (own.invalid) {
+      own.last = own.lobby = null;
+      if (!own.dirty) adoptSeek(null);
+    } else if (!own.last || ownSeekRevision !== own.last.ownSeekRevision || !!s !== !!previous ||
+      s && ["player","name","mode","server","room","bestOf","checked","renewed","accountRevision"]
+        .some(k => s[k] !== previous[k])) {
+      // Identical terms can belong to a later listing. Retire the old
+      // selection and wait for the result of our own write before adopting it.
+      if (own.dirty || own.pending || (activePage === "matches" && own.last?.ownSeekRevision !== undefined)) own.conflict = true;
+      else adoptSeek(s);
+      own.changed = !reset && !!own.last;
+      own.last = {previous:s ? {...s} : null};
+      if (own.versioned) own.last.ownSeekRevision = ownSeekRevision;
+      own.lobby = null;
+    }
     ui.ownSeekBadge.className = active ? "badge badge--live" : "badge badge--stale";
-    ui.ownSeekBadge.textContent = active ? uiText("Suche aktiv") : uiText("Nicht aktiv");
-    ui.ownSeekSummary.textContent = active
-      ? `${view.modeText(ownSeek.mode)} · ${view.serverText(ownSeek.server)} · ${ownSeek.room}${uiText(" · erneuert ")}${view.formatRenewed(ownSeek.renewed)}`
-      : uiText("Du suchst aktuell nicht öffentlich nach einem Spiel.");
-    ui.stopSeekButton.hidden = !active;
+    ui.ownSeekBadge.textContent = active ? uiText("Suche aktiv") : own.invalid ? uiText("Unbekannt") : uiText("Nicht aktiv");
+    ui.ownSeekSummary.textContent = active ? seekDescription(s) + uiText(" · erneuert ") + view.formatRenewed(s.renewed) :
+      own.invalid ? "" : uiText("Du suchst aktuell nicht öffentlich nach einem Spiel.");
+    ownControls();
+  }
+
+  // The room dialog edits a private draft. The account, previous listing,
+  // recovery after a lost response and write itself belong to the same
+  // controller as the full search form under Matches.
+  const roomDialog = byId("net-own-dialog");
+  let roomChoice;
+  function roomSearchTarget() {
+    if (activePage !== "network" || document.hidden || current.busy || !own.last ||
+        own.pending || own.dirty || own.invalid || own.conflict || own.stale || own.uncertain) return;
+    const place = network?.ownSearchRoom();
+    const previous = own.last.previous;
+    if (place && place.account === current.auth.accountRevision &&
+        (!previous || previous.room === place.room && previous.server === place.server)) return place;
+  }
+  function closeRoomSearch() {
+    if (!roomChoice) return;
+    roomChoice = null;
+    if (roomDialog.open) roomDialog.close();
+    roomDialog.replaceChildren();
+  }
+  function roomSearchCurrent(choice) {
+    return choice === roomChoice && roomDialog.open && choice.last === own.last &&
+      choice.place.key === roomSearchTarget()?.key && choice.page === navigation;
+  }
+  function syncRoomSearch() {
+    if (roomChoice && !roomSearchCurrent(roomChoice)) closeRoomSearch();
+    const direct = roomSearchTarget();
+    const active = current.auth.signedIn && !current.auth.sessionIssue && !own.invalid &&
+      !own.stale && !own.uncertain && current.ownSeek;
+    const status = byId("net-own-status"), summary = byId("net-own-summary");
+    status.hidden = !active;
+    const terms = active ? seekDescription(active) : "";
+    if (summary.textContent !== terms) summary.textContent = terms;
+    const feedback = byId("net-own-feedback");
+    const problem = own.uncertain ? seekUnconfirmed : own.stale || own.invalid ? seekChanged : "";
+    const text = current.auth.signedIn && !current.auth.sessionIssue ? uiText(problem) : "";
+    if (feedback.textContent !== text) feedback.textContent = text;
+    feedback.hidden = !text;
+    const reload = byId("net-own-reload");
+    reload.hidden = !text;
+    reload.disabled = !!own.pending || !!current.busy;
+    byId("net-own-notice").hidden = !active && !text;
+    for (const b of [byId("net-search"),status]) {
+      b.disabled = !!own.pending || !!current.busy;
+      if (direct) {
+        b.setAttribute("aria-haspopup","dialog");
+        b.setAttribute("aria-controls",roomDialog.id);
+      } else {
+        b.removeAttribute("aria-haspopup");
+        b.removeAttribute("aria-controls");
+      }
+    }
+  }
+  function openRoomSearch(place) {
+    if (invoking || roomChoice || document.querySelector("dialog[open]")) return;
+    const last = own.last, previous = last.previous;
+    const header = node("div","pane__head"), title = node("h2","tape",uiText("Eigene Suche"));
+    title.id = "net-own-title";
+    const cancel = actionButton(uiText("Schließen"),"btn--secondary btn--small",closeRoomSearch);
+    cancel.id = "net-own-close";
+    header.append(title,cancel);
+    const location = node("p","",view.serverText(place.server) + " · " + place.room);
+    location.id = "net-own-place";
+    const help = node("p","",uiText("Deine Suche ist im Portal öffentlich sichtbar.") + " " +
+      uiText("Du suchst als Gast und bestätigst das Ergebnis. Wer annimmt, ist Gastgeber und meldet es."));
+    help.id = "net-own-help";
+    roomDialog.replaceChildren(header,location,help);
+    if (previous) {
+      const terms = node("p","",ui.ownSeekSummary.textContent);
+      terms.id = "net-own-previous";
+      roomDialog.append(terms);
+    }
+    function field(original,id,value) {
+      const box = node("div","field"), select = original.cloneNode(true);
+      select.id = "net-own-" + id;
+      select.removeAttribute("aria-describedby");
+      select.disabled = false;
+      select.value = value;
+      const label = node("label","",select.getAttribute("aria-label") || original.labels[0].textContent);
+      label.htmlFor = select.id;
+      box.append(label,select);
+      roomDialog.append(box);
+      return select;
+    }
+    const mode = field(ui.seekMode,"mode",previous?.mode || "bng");
+    const format = field(ui.seekFormat,"format",previous ? String(previous.bestOf ?? "") : "1");
+    const choice = roomChoice = {place,last,page:navigation,fields:()=>({
+      server:place.server,room:place.room,mode:mode.value,bestOf:Number(format.value)
+    })};
+    const submit = stop => event => {
+      if (event.detail > 1 || !event.currentTarget.isConnected || !roomSearchCurrent(choice)) return;
+      sendOwnSeek(stop,choice);
+    };
+    const actions = node("div","series-actions");
+    const start = actionButton(uiText("Suche starten / erneuern"),"btn--primary",submit(false));
+    start.id = "net-own-start";
+    const stop = actionButton(uiText("Suche beenden"),"btn--secondary",submit(true));
+    stop.id = "net-own-stop";
+    stop.hidden = !previous;
+    format.onchange = () => { start.disabled = !seekFormat(Number(format.value)); };
+    format.onchange();
+    actions.append(start,stop);
+    const more = node("button","net-link",uiText("Öffentliche Suchen"));
+    more.type = "button";
+    more.id = "net-own-list";
+    more.onclick = () => {
+      if (!roomSearchCurrent(choice)) return;
+      show("matches");
+      byId("public-title").focus();
+      ui.publicPanel.scrollIntoView({block:"start"});
+    };
+    roomDialog.append(actions,more);
+    roomDialog.showModal();
+    mode.focus();
+  }
+  roomDialog.oncancel = e => { e.preventDefault(); closeRoomSearch(); };
+  roomDialog.onclose = () => { if (!roomDialog.open) closeRoomSearch(); };
+  byId("net-own-status").onclick = e => {
+    if (!e.currentTarget.hidden && e.detail <= 1) byId("net-search").click();
+  };
+  document.addEventListener("visibilitychange",syncRoomSearch);
+  function search(server, room) {
+    if (!current.auth.signedIn) return show("account");
+    const place = roomSearchTarget();
+    if (place) return openRoomSearch(place);
+    show("matches");
+    if (!room || !["FRAG_NET","NETWORKS_333"].includes(server) ||
+        own.pending || own.invalid || own.uncertain || own.stale || current.auth.sessionIssue) return;
+    if (!current.ownSeek && !own.dirty) {
+      ui.seekRoom.value = room;
+      ui.seekServer.value = server;
+      own.dirty = true;
+    } else if (ui.seekRoom.value !== room || ui.seekServer.value !== server) {
+      own.lobby = {room,server};
+    }
+    ownControls();
+    ui.seekPanel.scrollIntoView({block:"nearest"});
   }
 
   function renderObservation(observation, busy) {
@@ -617,7 +1570,7 @@
     ui.observationResult.hidden = !observation.result;
     ui.observationResult.textContent = observation.result ? `${uiText("Ergebnis: ")}${uiText(observation.result)}` : "";
     ui.observationReport.hidden = !observation.report;
-    ui.observationReport.textContent = observation.report ? uiText(observation.report.statusText) : "";
+    ui.observationReport.textContent = observation.report ? view.reportStatus(observation.report) : "";
     ui.observationError.hidden = !observation.error;
     ui.observationError.textContent = uiText(observation.error) || "";
     const timeline = Array.isArray(observation.timeline) ? observation.timeline : [];
@@ -648,7 +1601,9 @@
       clearRematch();
     }
     current = snapshot;
-    if (seekChoice && !sameSeek(seekChoice)) {
+    openSeries.check();
+    checkSeriesReview();
+    if (seekChoice && !seekChoice.lobby && !sameSeek(seekChoice)) {
       closeSeek();
       byId("seek-updated").hidden = accountChanged || !snapshot.auth.signedIn || !!snapshot.auth.sessionIssue;
       if (!byId("seek-updated").hidden) byId("public-title").focus();
@@ -708,13 +1663,14 @@
       return option;
     });
     ui.opponents.replaceChildren(...opponentOptions);
-    renderOwnSeek(snapshot.ownSeek);
+    renderOwnSeek(snapshot.ownSeek, accountChanged || !signedIn);
 
     ui.signedOut.hidden = signedIn;
     byId("matches-refresh").textContent = signedIn ? uiText("Aktualisieren") : uiText("Zum Konto");
     byId("matches-refresh").disabled = !!snapshot.busy;
     ui.empty.hidden = !signedIn || snapshot.busy || !!snapshot.error || matches.length !== 0;
     ui.unavailable.hidden = !signedIn || snapshot.busy || !snapshot.error || matches.length !== 0;
+    network?.update(snapshot);
     ui.list.replaceChildren(...matches.map((match) => matchCard(match, snapshot.busy, Array.isArray(snapshot.reports) ? snapshot.reports : [])));
     ui.list.hidden = matches.length === 0;
     if (focused && signedIn) {
@@ -725,8 +1681,8 @@
     ui.seekingList.replaceChildren(...seeking.map((seek) => seekCard(seek, snapshot.busy, snapshot.auth.player)));
     ui.hostsEmpty.hidden = !signedIn || hosts.length !== 0;
     ui.hostList.replaceChildren(...hosts.map(hostCard));
-    network?.update(snapshot);
     community?.update?.(snapshot);
+    syncGuestReviews();
     if (activePage === "library" && libraryFolder !== (config.gameFolder || "")) show("library");
 
     if (uiText(snapshot.status) && snapshot.status !== announcedStatus) {
@@ -743,7 +1699,7 @@
     if (invoking || (current.busy && method !== "Snapshot")) return;
     invoking = true;
     const invitation = method === "CreateMatch" || method === "CreateBestOfThree";
-    const login = method === "AcceptSeek" ? current.auth : null;
+    const login = ["Refresh","AcceptSeek","ClaimHost","ClaimSeriesHost","StartSeek","StopSeek","LinkedRematch","Decision"].includes(method) || invitation ? current.auth : null;
     const stale = () => login && ["player","portal","accountRevision","signedIn","sessionIssue"]
       .some(key => login[key] !== current.auth[key]);
     try {
@@ -793,8 +1749,30 @@
     sessionNotice();
   });
   ui.logoutButton.addEventListener("click", () => invoke("Logout"));
-  ui.refreshButton.addEventListener("click", () => invoke("Refresh"));
-  byId("matches-refresh").onclick=()=>current.auth.signedIn?invoke("Refresh"):show("account");
+  async function refreshMatches() {
+    const state = own;
+    const reply = await invoke("Refresh");
+    if (state === own && reply === current && reply?.auth?.signedIn && !reply.auth.sessionIssue && !reply.busy && !reply.error) {
+      // A snapshot can reflect the room write before its desktop reply is
+      // lost. Only reconcile that dialog's state, never an edited form.
+      if (own.roomRecovery && !own.invalid && !own.dirty && !own.pending) {
+        adoptSeek(current.ownSeek);
+        own.changed = false;
+      }
+      own.roomRecovery = false;
+      own.uncertain = own.stale = false;
+      ownControls();
+      syncRoomSearch();
+    }
+  }
+  ui.refreshButton.addEventListener("click", refreshMatches);
+  byId("matches-refresh").onclick=()=>current.auth.signedIn?refreshMatches():show("account");
+  byId("own-seek-reload").onclick=refreshMatches;
+  byId("net-own-reload").onclick = event => {
+    if (event.detail > 1 || event.currentTarget.hidden || activePage !== "network" ||
+        document.hidden || invoking || current.busy || own.pending) return;
+    refreshMatches();
+  };
   ui.createForm.addEventListener("input", renderCreation);
   ui.createForm.addEventListener("change", renderCreation);
   ui.createButton.addEventListener("pointerdown", () => {
@@ -830,9 +1808,12 @@
         // Track it now, but only show the fallback if the call actually fails.
         const lost = {known:new Set((current.matches || []).map(m => m.id)),waiting:true,bestOf:a.bestOf};
         if (a.type === "send") owner.set(a.key,lost);
+        const [name,mode,server,room] = a.args;
+        const focus = afterReservation({name,mode,server,room,role:"guest"});
         const reply = a.bestOf === 3 ? await invoke("CreateBestOfThree", ...a.args, current.auth.accountRevision)
           : await invoke("CreateMatch", ...a.args);
         if (owner !== lostInvitations) return;
+        if (creation().key === a.key) focus(reply);
         if (reply === null && !current.invitations?.some(e => invitationKey(e.opponent,e.mode,e.server,e.room) === a.key)) {
           lost.waiting = false;
           trackLostInvitation(a.key,lost);
@@ -844,11 +1825,84 @@
       renderCreation();
     }
   });
-  ui.seekForm.addEventListener("submit", (event) => {
-    event.preventDefault();
-    invoke("StartSeek", ui.seekMode.value, ui.seekServer.value, ui.seekRoom.value);
-  });
-  ui.stopSeekButton.addEventListener("click", () => invoke("StopSeek"));
+  function editSeek() {
+    own.dirty = true;
+    own.changed = false;
+    ownControls();
+  }
+  ui.seekForm.addEventListener("input",editSeek);
+  ui.seekForm.addEventListener("change",editSeek);
+  byId("own-seek-prefill").onclick = () => {
+    if (!own.lobby || ui.seekLobby.hidden) return;
+    ui.seekRoom.value = own.lobby.room;
+    ui.seekServer.value = own.lobby.server;
+    own.lobby = null;
+    editSeek();
+  };
+  byId("own-seek-reset").onclick = () => {
+    if (!own.conflict || byId("own-seek-reset").hidden) return;
+    adoptSeek(current.ownSeek);
+    own.changed = false;
+    ownControls();
+  };
+  byId("own-seek-keep").onclick = () => {
+    if (!own.conflict || byId("own-seek-keep").hidden) return;
+    own.conflict = false;
+    editSeek();
+  };
+  async function sendOwnSeek(stop, choice) {
+    const state = own, page = navigation, last = own.last;
+    const {accountRevision} = current.auth;
+    const read = choice ? choice.fields : seekFields;
+    const valid = () => last && state === own && page === navigation && !document.hidden &&
+      !invoking && !current.busy && !own.pending && last === own.last &&
+      (choice ? roomSearchCurrent(choice) : activePage === "matches" && !(stop ? ui.stopSeekButton : ui.seekButton).disabled);
+    if (!valid()) return;
+    const fields = read(), {previous} = last;
+    if (stop ? !previous : !fields.room.trim() || !["bng","roper"].includes(fields.mode) || !seekFormat(fields.bestOf)) return;
+    if (!stop && previous && !sameTerms(previous, fields)) {
+      const question = uiText("Aktive Suche ändern?") + "\n\n" + uiText("Bisher · ") + seekDescription(previous) +
+        "\n" + uiText("Neu · ") + seekDescription(fields);
+      if (!window.confirm(question) || !valid() || !sameTerms(fields,read())) return;
+    }
+    if (choice) closeRoomSearch();
+    own.pending = true;
+    own.changed = false;
+    own.lobby = null;
+    ownControls();
+    syncRoomSearch();
+    const reply = stop ? await invoke("StopSeek", {accountRevision,...last}) :
+      await invoke("StartSeek", {...fields,accountRevision,...last});
+    if (state !== own) return;
+    own.pending = false;
+    own.uncertain = !reply?.auth || reply.error === seekUnconfirmed;
+    own.roomRecovery = !!choice && own.uncertain;
+    if (reply?.error === seekChanged) {
+      // A rejected write can also lose its follow-up Home request. Do
+      // not present the rejected revision as the current listing.
+      own.stale = own.versioned && last === own.last;
+      own.conflict = true;
+    } else if (!own.uncertain && !reply.error && !reply.busy && !own.invalid && reply === current) {
+      adoptSeek(current.ownSeek);
+      own.changed = false;
+    }
+    ownControls();
+    syncRoomSearch();
+  }
+  for (const button of [ui.seekButton,ui.stopSeekButton,byId("own-seek-keep"),byId("own-seek-reset")]) {
+    let pressed;
+    button.addEventListener("pointerdown", () => { pressed = {state:own,last:own.last}; });
+    button.addEventListener("click", event => {
+      const stale = event.detail && pressed && (pressed.state !== own || pressed.last !== own.last);
+      pressed = null;
+      if (stale || event.detail > 1) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      } else if (button === ui.stopSeekButton) sendOwnSeek(true);
+    }, true);
+  }
+  ui.seekForm.addEventListener("keydown", e => { if (e.key === "Enter" && e.repeat) e.preventDefault(); });
+  ui.seekForm.addEventListener("submit", event => { event.preventDefault(); sendOwnSeek(false); });
   async function configure(method, ...args) {
     if (invoking || current.busy) return;
     const maySwitch = method === "DetectGameFolder" || args[1].trim() !== (current.config?.gameFolder || "");
@@ -1032,8 +2086,27 @@
   window.addEventListener("DOMContentLoaded", () => {
     window.PilotInfo.mount({show, bridgeCall});
     network = window.NetworkUI.mount(byId("network"), {
-      invoke,bridgeCall,show,invite,rematch,
+      invoke,bridgeCall,show,invite,rematchButtons,checkSeriesReview,checkOpenSeries:openSeries.check,search,scheduleHome,reviewLobbyMatch,reviewResult,syncGuestReviews,
+      lobbySeek,checkLobbySeek,syncRoomSearch,syncCupRoom:()=>community?.syncCupRoom?.(),
+      backToCup(target){
+        if(activePage!=="network"||invoking||current.busy||target.account!==current.auth.accountRevision||
+          !current.auth.signedIn||current.auth.sessionIssue)return;
+        show("community");
+        community.fromRoom(target.id,target.page);
+        return true;
+      },
+      organize(room,currentRoom){
+        if(invoking||current.busy||activePage!=="network"||!currentRoom())return;
+        show("community");
+        const page=navigation;
+        community.organize(room,()=>navigation===page&&currentRoom());
+      },
       match(id){show("community");community.match(id);},
+      tournament(match,account,currentResult){
+        show("community");
+        const page=navigation;
+        community.tournament(match,account,()=>navigation===page&&currentResult());
+      },
       profile(name){show("community");community?.profile?.(name);}
     });
     globalThis.BngLocale?.guard(() => invoking || current.busy || creating || network.languageBusy?.() || window.LibraryUI?.pending?.(byId("library")));

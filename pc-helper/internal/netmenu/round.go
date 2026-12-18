@@ -47,9 +47,12 @@ func offerTitle(nick, server string, multi bool) string {
 }
 
 func paired(s clientapp.Snapshot, v lobby.Snapshot, id string, hosting bool, now time.Time) (clientapp.MatchView, error) {
-	for _, p := range s.Matches {
+	for i, p := range s.Matches {
 		if p.ID != id || id == "" {
 			continue
+		}
+		if slices.ContainsFunc(s.Matches[i+1:], func(other clientapp.MatchView) bool { return other.ID == id }) {
+			return clientapp.MatchView{}, errPair
 		}
 		expires, err := time.Parse(time.RFC3339Nano, p.Expires)
 		self, role := p.Opponent, portal.RoleGuest
@@ -170,6 +173,11 @@ func (m *Menu) prepare(life context.Context, q Command, v lobby.Snapshot) error 
 		if err := controller.NetworkPaired(p.ID); err != nil {
 			return err
 		}
+		if !a.hosting {
+			if err := a.selectRankedGuest(q, v); err != nil {
+				return err
+			}
+		}
 	}
 	folder, err := controller.NetworkGameFolder(ctx)
 	if err != nil {
@@ -182,13 +190,27 @@ func (m *Menu) prepare(life context.Context, q Command, v lobby.Snapshot) error 
 	if m.o.loopback {
 		server = "LOOPBACK"
 	}
+	// Check the portal guest's relay owner before copying the game files.
+	if !a.hosting && a.match.ID != "" {
+		if err := a.resolveGuest(ctx, m.lobby, q, v); err != nil {
+			return err
+		}
+	}
 	profile, err := roundpc.Prepare(ctx, folder, filepath.Join(m.o.StateDir, "rounds"), server, v.Nickname)
 	if err != nil {
 		return err
 	}
 	a.profile = profile
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if m.o.Apply != nil {
 		if err = m.o.Apply(m.o.StateDir, folder, profile.Dir()); err != nil {
+			return err
+		}
+		// Applying the user's settings is synchronous and cannot observe
+		// cancellation itself. Do not resolve a game or start a peer after it.
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 	}
@@ -198,18 +220,13 @@ func (m *Menu) prepare(life context.Context, q Command, v lobby.Snapshot) error 
 	cfg := dptransport.Config{Trio: q.Trio, GroupSize: q.GroupSize, Hosting: a.hosting, GameFolder: profile.Dir(), Server: server, Nickname: v.Nickname, Password: q.Password, MultiTeam: q.MultiTeam}
 	cfg.TeamEdit = !cfg.Trio && cfg.GroupSize == 0 && a.match.ID == ""
 	opponent := a.match.Opponent
-	if a.hosting && a.match.ID == "" && q.rematchPeer != "" {
-		opponent = q.rematchPeer
-	}
 	if !a.hosting {
-		o, err := m.lobby.ResolveGame(ctx, q.GameID)
-		if err != nil {
-			return err
+		if a.match.ID == "" {
+			if err := a.resolveGuest(ctx, m.lobby, q, v); err != nil {
+				return err
+			}
 		}
-		if err = validateOffer(q, o, v, a.match); err != nil {
-			return err
-		}
-		a.offer = o
+		o := a.offer
 		if a.groupSize != 0 {
 			id := groupRoomPlayer(v, o.RelayName)
 			if id == 0 || groupRoomPlayer(m.lobby.Snapshot(), o.RelayName) != id {
@@ -234,6 +251,9 @@ func (m *Menu) prepare(life context.Context, q Command, v lobby.Snapshot) error 
 	}
 	m.state.Status = "DirectPlay wird verbunden …"
 	m.emit()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	peer, err := dptransport.Start(life, cfg)
 	if err != nil {
 		return err
@@ -323,7 +343,6 @@ func (m *Menu) prepare(life context.Context, q Command, v lobby.Snapshot) error 
 	m.state.Status = ""
 	m.state.MatchID = a.match.ID
 	m.state.Offer = &a.offer
-	m.state.Phase = "setup"
 	return nil
 }
 
@@ -346,6 +365,9 @@ func (a *attempt) startDeadline(now time.Time, starting, prepared bool) {
 func (m *Menu) advance() {
 	a := m.current
 	v := a.session.Snapshot()
+	if a.match.ID == "" && !a.groupPlay() {
+		a.observeSetupSeats(m.lobby.Snapshot(), v)
+	}
 	// A new guest may not have appeared on a previous room poll. Retrieve
 	// a fresh membership list before enabling team selection on any PC.
 	if a.match.ID != "" && v.Guest == "" {
@@ -446,7 +468,12 @@ func (m *Menu) launch(a *attempt, r *pregame.Round) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	release, err := m.o.Controller.BeginNetworkLaunch()
+	if err != nil {
+		return err
+	}
 	process, err := a.profile.Launch(r.Game, r.Land)
+	release()
 	if err != nil {
 		return err
 	}
@@ -454,8 +481,7 @@ func (m *Menu) launch(a *attempt, r *pregame.Round) error {
 		launched <- watch.Launch{PID: process.PID, Created: process.Created, GameHash: gameHash, Exit: process.Exit}
 	}
 	setup := a.session.Snapshot()
-	a.players = Result{Host: r.Host, Guest: r.Guest, Hosting: a.hosting, MatchID: a.match.ID, gameHash: gameHash,
-		Protected: a.offer.Protected, LobbyServer: a.offer.Server, room: a.room, settings: hostSettings(setup)}
+	a.players = a.resultAtLaunch(r, setup, gameHash)
 	if a.match.ID == "" {
 		if t := r.Trio; t != nil {
 			a.players.Trio = true
@@ -484,7 +510,8 @@ func (m *Menu) launch(a *attempt, r *pregame.Round) error {
 		m.state.Status = "Worms 2 läuft auf deinem PC. Prüfe im Spiel, ob alle dabei sind."
 	}
 	m.emit()
-	m.unpublish(a)
+	withdrawn := m.unpublish(a)
+	a.afterWithdrawal(m.lobby.Snapshot(), withdrawn)
 	// Withdrawing an offer replaces the host's lobby socket. Pin the
 	// restored session, never an unrelated reconnect after the game.
 	if a.groupPlay() {
@@ -495,6 +522,23 @@ func (m *Menu) launch(a *attempt, r *pregame.Round) error {
 	}
 	return nil
 }
+
+// Capture the verified portal card at launch. A lobby offer may show only
+// the host alias, and Home or the selected room may change before review.
+func (a *attempt) resultAtLaunch(r *pregame.Round, setup pregame.Snapshot, gameHash [32]byte) Result {
+	p := a.match
+	result := Result{Host: r.Host, Guest: r.Guest, Hosting: a.hosting, MatchID: p.ID, gameHash: gameHash,
+		Protected: a.offer.Protected, LobbyServer: a.offer.Server, room: a.room, settings: hostSettings(setup)}
+	if a.ranked.handoff && p.ID != "" && a.ranked.launch == cardIdentity(p) && p.State == portal.StatePaired &&
+		!a.groupPlay() && !setup.Trio && !setup.MultiTeam && setup.Hosting == a.hosting && a.checkRound(r) == nil &&
+		strings.EqualFold(setup.Host, r.Host) && strings.EqualFold(setup.Guest, r.Guest) &&
+		p.Server == a.offer.Server && p.Room == a.room && strings.TrimSpace(p.Room) != "" && strings.TrimSpace(p.Game) != "" &&
+		(p.Mode == "bng" && (!p.AppPaired || !a.hosting) || p.Mode == "roper" && !p.AppPaired) {
+		result.MatchGame, result.MatchRoom, result.MatchMode = p.Game, p.Room, p.Mode
+	}
+	return result
+}
+
 func readResult(folder string, r Result, exit error) Result {
 	if exit != nil {
 		r.Reason = "Das Spiel wurde mit einem Fehler beendet."
@@ -582,7 +626,7 @@ func (m *Menu) finished(exit error) {
 	m.state.Status = "Die Runde wird ausgewertet …"
 	m.emit()
 	result := readResult(a.profile.Dir(), a.players, exit)
-	m.series = m.series.record(result)
+
 	if a.hosting && a.match.Mode == "roper" {
 		m.o.Controller.ManualEnded(a.match.ID)
 	}
@@ -605,7 +649,19 @@ func (m *Menu) finished(exit error) {
 	m.unpublish(a)
 	if a.groupPlay() {
 		result.bindGroupReturn(a, m.lobby.Snapshot())
+	} else if a.pair != nil {
+		if a.pair.waiting && m.lobby.Snapshot().Connected {
+			// Very short games can finish before the first post-withdrawal
+			// room update. A failed read only disables the rematch.
+			ctx, cancel := context.WithTimeout(m.ctx, 5*time.Second)
+			if err := m.lobby.Refresh(ctx); err != nil {
+				a.pair = nil
+			}
+			cancel()
+		}
+		result.bindDuelReturn(a, m.lobby.Snapshot())
 	}
+	m.series = m.series.record(result)
 	if v := m.lobby.Snapshot(); !v.Connected && !v.Connecting && !v.Reconnecting {
 		nick := a.nickname
 		if err := m.lobby.ConnectNation(m.ctx, a.offer.Server, nick, a.nation, a.room); err != nil {
@@ -614,7 +670,7 @@ func (m *Menu) finished(exit error) {
 		}
 	}
 	if err := a.profile.Close(); err != nil {
-		m.state.Error = "Das private Spielprofil konnte nicht vollständig entfernt werden."
+		m.state.Error = roundpc.ErrProfileCleanup.Error()
 	}
 	m.current = nil
 	m.state.MatchID = ""

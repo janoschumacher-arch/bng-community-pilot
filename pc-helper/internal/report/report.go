@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"bngpilot/pc-helper/internal/portal"
+	"bngpilot/pc-helper/internal/statefile"
 	"bngpilot/pc-helper/internal/w2file"
 )
 
@@ -56,6 +57,7 @@ type Entry struct {
 	Receipt    string    `json:"receipt"`
 	Message    string    `json:"message"`
 	UpdatedAt  time.Time `json:"updatedAt"`
+	RetryAt    time.Time `json:"retryAt,omitzero"` // earliest next POST, survives restart
 }
 
 // A legacy report is not proof of ownership, even when both players have
@@ -202,7 +204,7 @@ func (l *Ledger) store(entry Entry) error {
 	if err := os.WriteFile(temporary, raw, 0o600); err != nil {
 		return err
 	}
-	if err := os.Rename(temporary, l.path); err != nil {
+	if err := statefile.Replace(temporary, l.path); err != nil {
 		_ = os.Remove(temporary)
 		return err
 	}
@@ -236,8 +238,9 @@ func (l *Ledger) All() []Entry {
 	return all
 }
 
-// maxRetryAfter caps how long one wait between two attempts may last.
-const maxRetryAfter = time.Minute
+// Longer waits are left in the ledger. Never shorten a server deadline to
+// fit the CLI's synchronous retry budget.
+const maxInlineWait = time.Minute
 
 // Client is the narrow portal capability needed to deliver held reports. The
 // concrete portal.Client and the clientapp adapter both satisfy it; keeping the
@@ -312,6 +315,10 @@ func (d *Deliverer) Deliver(ctx context.Context, matchID, token string) (Entry, 
 	if entry.State != Pending {
 		return entry, nil
 	}
+	if entry.RetryAt.After(d.now()) {
+		d.notify(entry, fmt.Sprintf("Die Meldung bleibt bis mindestens %s gespeichert.", entry.RetryAt.Local().Format("02.01.2006 15:04:05")))
+		return entry, ErrPending
+	}
 	if entry.HTTPStatus == http.StatusConflict && entry.Account != "" {
 		return d.checkConflict(ctx, entry, token)
 	}
@@ -324,6 +331,7 @@ func (d *Deliverer) Deliver(ctx context.Context, matchID, token string) (Entry, 
 			return entry, ErrPending
 		}
 		// Count the attempt before sending: a crash must not hide a send.
+		entry.RetryAt = time.Time{}
 		entry.Attempts++
 		entry.UpdatedAt = d.now()
 		if err := d.Ledger.record(entry); err != nil {
@@ -345,7 +353,10 @@ func (d *Deliverer) Deliver(ctx context.Context, matchID, token string) (Entry, 
 		if final && answer.Status == http.StatusConflict && d.ConflictHome != nil && entry.Account != "" {
 			return d.checkConflict(ctx, entry, token)
 		}
-		if ctxErr := ctx.Err(); ctxErr != nil {
+		// If cancellation races an actual response, save the requested
+		// pause before shutting down.
+		needsPause := answer != nil && answer.Retryable && (answer.RetryAfter > 0 || answer.Status == http.StatusTooManyRequests)
+		if ctxErr := ctx.Err(); ctxErr != nil && !needsPause {
 			return entry, ctxErr
 		}
 		if answer != nil && answer.Status == 401 && entry.Account != "" {
@@ -379,20 +390,21 @@ func (d *Deliverer) Deliver(ctx context.Context, matchID, token string) (Entry, 
 			}
 		}
 		entry.UpdatedAt = d.now()
+		wait := d.backoff(attempt)
+		if needsPause {
+			// A repeated short hint must not reset the local backoff.
+			wait = max(wait, answer.RetryAfter, d.backoff(max(0, entry.Attempts-1)))
+			entry.RetryAt = entry.UpdatedAt.Add(wait).UTC()
+		}
 		if err := d.Ledger.record(entry); err != nil {
 			return entry, err
 		}
-		last := attempt+1 >= attempts
-		if last {
+		if attempt+1 >= attempts || wait > maxInlineWait || ctx.Err() != nil {
 			d.notify(entry, fmt.Sprintf("Die Meldung konnte nicht übertragen werden (%s). Sie bleibt festgehalten.", entry.Message))
+			if ctx.Err() != nil {
+				return entry, ctx.Err()
+			}
 			return entry, ErrPending
-		}
-		wait := d.backoff(attempt)
-		if errors.As(err, &answer) && answer.RetryAfter > wait {
-			wait = answer.RetryAfter
-		}
-		if wait > maxRetryAfter {
-			wait = maxRetryAfter
 		}
 		d.notify(entry, fmt.Sprintf("Die Übertragung ist vorübergehend fehlgeschlagen (%s). Dieselbe Meldung wird in %s wiederholt …",
 			entry.Message, wait.Round(time.Second)))

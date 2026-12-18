@@ -70,12 +70,20 @@
 }
 .community .community-series-out { flex: 1 1 16rem; min-width: 0; }
 .community .community-series-out:empty { display: none; }
+.community .community-series-out .actions .field { flex-basis: min(100%, 16rem); }
+.community .community-series .btn { max-width: 100%; white-space: normal; }
+.league-interrupt .league-confirm-warning { margin: 0; }
+.league-interrupt .actions { justify-content: end; }
 .community .community-series-out p { margin: var(--s-1) 0; font-variant-numeric: tabular-nums; }
+.community .match__foot .community-series-out {
+  flex-basis: 100%; padding: var(--s-2); background: var(--paper-hi);
+  border-inline-start: .2rem solid var(--red-deep); overflow-wrap: anywhere;
+}
 .community .community-create > summary { font-weight: 800; cursor: pointer; padding-block: var(--s-2); }
 .community .community-create .actions { margin-top: var(--s-3); }
-.community .community-secret { position: fixed; margin: auto; max-width: min(30rem, 90%); max-height: 90%; }
-.community .community-secret code { display: block; font-size: 1.12rem; margin-block: var(--s-3); user-select: all; -webkit-user-select: all; }
-.community .community-secret::backdrop { background: var(--cave-shadow); opacity: .72; }
+:is(.community, #network, #series-review) .community-secret { position: fixed; margin: auto; max-width: min(30rem, 90%); max-height: 90%; overflow-wrap:anywhere; }
+:is(.community, #network, #series-review) .community-secret code { display: block; font-size: 1.12rem; margin-block: var(--s-3); user-select: all; -webkit-user-select: all; }
+:is(.community, #network, #series-review) .community-secret::backdrop { background: var(--cave-shadow); opacity: .72; }
 .community .chat__log { max-height: 11rem; margin-block: var(--s-2); }
 .community[aria-busy="true"] button { cursor: wait; }
 /* The portal's two record columns fit inside the desktop league pane. */
@@ -187,6 +195,13 @@
 }
 /* The portal's title panels, activity counts and Berlin deadlines. */
 .league-personal .league-banner > .tag { color: var(--ink); background: var(--cheese-hi); }
+.league-paused-list {
+  display: grid; align-items: start; gap: var(--s-3);
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,21.5rem),1fr));
+}
+.league-paused .btn, .league-personal .league-banner > .btn { max-width: 100%; white-space: normal; }
+.league-paused-list .subhead { margin: 0 auto 0 0; }
+.league-paused-list .actions { justify-content: end; }
 .league-personal-columns {
   display: grid; align-items: start; gap: var(--s-3);
   grid-template-columns: minmax(0,1fr) minmax(0,1.15fr);
@@ -258,6 +273,9 @@
 }
 .league-appointment .league-dates { border: none; padding: 0; }
 .league-appointment .meta { font-size: .87rem; }
+.league-mediation, .league-absence {
+  display: grid; gap: .4rem; border-top: var(--line) dashed var(--paper-deep); padding-top: .55rem;
+}
 .league-appointment .league-ready { background: var(--olive-tint); }
 .league-slots { display: grid; gap: .5rem; grid-template-columns: repeat(auto-fit,minmax(min(100%,10rem),1fr)); }
 .league-slots > div {

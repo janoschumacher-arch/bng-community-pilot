@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"bngpilot/pc-helper/internal/statefile"
 )
 
 var errUnreadable = errors.New("der gespeicherte Sitzungstoken ist nicht lesbar")
@@ -71,7 +73,7 @@ func (k *fileKeeper) Save(data []byte) error {
 	if err := os.WriteFile(temporary, content, 0o600); err != nil {
 		return err
 	}
-	if err := os.Rename(temporary, k.path); err != nil {
+	if err := statefile.Replace(temporary, k.path); err != nil {
 		_ = os.Remove(temporary)
 		return err
 	}
@@ -79,7 +81,7 @@ func (k *fileKeeper) Save(data []byte) error {
 }
 
 func (k *fileKeeper) Clear() error {
-	err := os.Remove(k.path)
+	err := statefile.Remove(k.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}

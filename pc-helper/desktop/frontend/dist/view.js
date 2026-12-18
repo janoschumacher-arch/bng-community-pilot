@@ -56,6 +56,31 @@
     return cards;
   }
 
+  // A series ID denotes the first game. The current game can be the only
+  // one still in Home, especially after a restart on a different device.
+  function openSeriesCard(snapshot, series, expected) {
+    const {matches,auth} = snapshot;
+    if (!auth?.signedIn || auth.sessionIssue || !auth.player || !Array.isArray(matches) ||
+        !series?.matchId || !["bng","roper"].includes(series.mode)) return null;
+    const rows = matches.filter(m => m?.id === series.matchId);
+    const m = rows.length === 1 && rows[0];
+    const cup = series.kind === "cup";
+    if (!m || (cup ? m.tournament !== true : !!m.tournament) || m.mode !== series.mode ||
+        ![m.game,m.room,m.host,m.opponent].every(v => typeof v === "string" && v.trim()) ||
+        !["FRAG_NET","NETWORKS_333"].includes(m.server) || !["reserved","paired","reported"].includes(m.state) ||
+        m.host.toLowerCase() === m.opponent.toLowerCase() ||
+        !(m.role === "host" && m.host === auth.player || m.role === "guest" && m.opponent === auth.player)) return null;
+    if (cup && series.id !== series.matchId) {
+      const first = matches.filter(row => row?.id === series.id);
+      if (first.length > 1 || first.length && (first[0].tournament !== true || !first[0].game ||
+          !["confirmed","cancelled","expired"].includes(first[0].state) ||
+          ["mode","role","host","opponent","room","server"].some(key => first[0][key] !== m[key]))) return null;
+    }
+    if (expected && ["id","game","mode","role","host","opponent","room","server"].some(k => m[k] !== expected[k]))
+      return null;
+    return m;
+  }
+
   function publicSeeking(seeking, player) {
     if (!Array.isArray(seeking)) return [];
     const ownName = typeof player === "string" ? player.toLowerCase() : "";
@@ -82,15 +107,51 @@
     return server || "—";
   }
 
-  function compareReports(m) {
+  // The two game processes stop their clocks independently. Keep both
+  // readings intact. Each mode checks the provenance of the two times.
+  function smallClockDelta(a, b) {
+    return [a,b].every(n=>Number.isSafeInteger(n) && n>=0 && n<=86400) &&
+      a !== b && Math.abs(a - b) <= 5;
+  }
+
+  function minorClockDifference(m) {
+    return m?.mode === "bng" && !m.tournament && (!m.appPaired || m.role === "guest") &&
+      ["pc","android","draw"].includes(m.winner) && m.winner === m.pcWinner &&
+      smallClockDelta(m.seconds,m.pcSeconds);
+  }
+
+  function compareReports(m, local) {
     if (!m?.winner || !m.pcWinner) return "";
     if (m.winner !== m.pcWinner) return uiText("Die Ergebnisse widersprechen sich. Prüfe beide Meldungen.");
     if (!Number.isSafeInteger(m.seconds) || !Number.isSafeInteger(m.pcSeconds)) return uiText("Eine Zeitangabe fehlt.");
     const delta = Math.abs(m.seconds - m.pcSeconds);
-    if (!delta) return uiText("Ergebnis und Spielzeit stimmen überein.");
+    // The two portal reports can agree while contradicting the local game.
+    if (!delta) return local?.warning ? "" : uiText("Ergebnis und Spielzeit stimmen überein.");
+    if (minorClockDifference(m)) return "";
     const diff = delta === 1 ? uiText("1 Sekunde") : delta + uiText(" Sekunden");
     return uiText("Gleiches Ergebnis. Die Spielzeiten weichen um ") + diff + uiText(" voneinander ab.") +
       (delta > 120 ? uiText(" Das liegt außerhalb der Portaltoleranz.") : "");
+  }
+
+  // The portal always scores the host's report. The guest's own file may
+  // have arrived earlier, with a different winner or a different duration.
+  function confirmationReport(m, player) {
+    if (!player || !m?.id || !m.game || m.role !== "guest" || m.state !== "reported" ||
+        m.opponent !== player || !m.host || m.host === player || !Number.isSafeInteger(m.seconds) ||
+        m.seconds < 0 || !["android","pc","draw"].includes(m.winner)) return "";
+    const outcome = m.winner === "draw" ? uiText("Remis") :
+      uiText("Sieger") + " · " + (m.winner === "android" ? m.host : m.opponent);
+    return [m.game, outcome, m.seconds + " s"].join(" · ") + "\n" +
+      uiText("Eine Bestätigung wertet die Meldung des Gastgebers.");
+  }
+
+  function retryNotice(report) {
+    if (report?.state !== "pending" || !report.retryAt || !Number.isFinite(Date.parse(report.retryAt))) return "";
+    return uiText("Nächster Sendeversuch frühestens am") + " " + formatTime(report.retryAt);
+  }
+
+  function reportStatus(report) {
+    return [uiText(report.statusText), retryNotice(report)].filter(Boolean).join(" · ");
   }
 
   // A local score, a receipt for this player's report and confirmation
@@ -112,6 +173,8 @@
     if (report?.state === "pending") {
       if (report.httpStatus === 409) return uiText("Meldekonflikt · Begegnung aktualisieren");
       if (report.httpStatus === 401) return uiText("Meldung gespeichert · Anmeldung prüfen");
+      const retry = retryNotice(report);
+      if (retry) return uiText("Meldung lokal gespeichert") + " · " + retry;
       return report.attempts > 0 ? uiText("Meldung gespeichert · Antwort noch offen") : uiText("Meldung lokal gespeichert");
     }
     if (match.mode === "roper") {
@@ -127,5 +190,5 @@
     return uiText("Keine automatische Meldung belegt · Details prüfen");
   }
 
-  return { matchActions, canOpenNetwork, rematchCandidates, hasHostExpiry, publicSeeking, formatTime, formatRenewed, modeText, serverText, compareReports, roundDelivery };
+  return { matchActions, canOpenNetwork, rematchCandidates, openSeriesCard, hasHostExpiry, publicSeeking, formatTime, formatRenewed, modeText, serverText, smallClockDelta, minorClockDifference, compareReports, confirmationReport, roundDelivery, reportStatus };
 });
