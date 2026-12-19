@@ -102,6 +102,7 @@
     const score = m.host + " " + s.hostWins + " : " + s.guestWins + " " + m.opponent;
     output.append(node("strong", "", status + uiText(" · Best-of-") + s.bestOf),
       node("p", "", score + (s.draws ? " · " + uiText("Remis · ") + s.draws : "")));
+    if (s.kind === "friendly" && s.rated === false) output.append(meta(uiText("Freundschaftsspiel ohne Wertung")));
     if (s.kind === "cup" && s.state === "open")
       output.append(meta(s.rated ? uiText("Turnierserie mit Wertung") : uiText("Turnierserie ohne Wertung")));
   }
@@ -116,7 +117,8 @@
       data.action === "round-series" && data.id === m.id && m.state === "confirmed" && !m.tournament &&
       s?.bestOf === 3 && s.kind !== "cup" && ["open","review"].includes(s.state) &&
       roundID(s.id) && roundID(s.matchId) && roundID(m.id) && new Set([s.id,s.matchId,m.id]).size === 3;
-    if (!s || s.mode !== m.mode || (data.previousRound ? !previous : s.id !== m.id && s.matchId !== m.id) ||
+    if (!s || s.mode !== m.mode || (s.kind === "friendly" && s.rated !== false) ||
+        (data.previousRound ? !previous : s.id !== m.id && s.matchId !== m.id) ||
         (data.id !== undefined && data.id !== m.id) || (data.action !== undefined && data.action !== "round-series")) {
       output.append(meta(uiText("Das Portal liefert für diese Runde keinen eindeutigen Serienstand.")));
       if (!s && m.state === "confirmed" && !m.tournament)
@@ -268,8 +270,13 @@
           const reply = await invoke("Community",{action:"pair-code",id:m.id});
           if (!reply?.error) data = reply?.data;
         } catch { /* A failed secret read must never echo its response. */ }
-        if (pending !== ticket) return;
+        if (pending !== ticket) {
+          if (!inRoom) scheduleHome?.();
+          return;
+        }
         pending = null;
+        // A failed code read opens no dialog to restart the timer.
+        if (!inRoom) scheduleHome?.();
         control.disabled = false;
         if (selection !== entry || blocked() || !root.contains(control) || root.hidden || document.hidden ||
             ticket.page !== navigation() || !valid(entry)) return dismiss();
@@ -295,7 +302,7 @@
     return { offer, update, retire, reading:()=>!!pending, visible:()=>!!dialog?.open && !root.hidden && !document.hidden };
   }
 
-  function mount(root, { invoke, snapshot, invite, openNetwork, showMatch, linkedRematch, pairedDecision, guestReview, tournamentRoom, prepareCupRoom, scheduleHome, navigation = () => 0 }) {
+  function mount(root, { invoke, snapshot, invite, openNetwork, showMatch, linkedRematch, pairedDecision, guestReview, tournamentRoom, prepareRoomTarget, scheduleHome, navigation = () => 0 }) {
     root.classList.add("pane", "community");
     const tabs = node("nav", "actions community-tabs");
     tabs.setAttribute("aria-label", uiText("Portalbereiche"));
@@ -340,7 +347,107 @@
       status.classList.toggle("community-error", error);
       status.textContent = uiText(message) || "";
     }
+    // Only the main Community pane supplies a poll to the desktop timer.
+    // Keep the actual route node, not just the same pair of player names.
+    let watched;
+    let syncHost, hostTimer;
+    function stopHost() {
+      clearTimeout(hostTimer);
+      syncHost = undefined;
+    }
+    const checkHost = () => syncHost?.();
+    document.addEventListener("visibilitychange",checkHost);
+    new MutationObserver(() => {
+      checkHost();
+      // A public message still needs consent after switching desktop tabs.
+      body.querySelector("[data-guestbook]")?.dispatchEvent(new Event("dismiss"));
+      body.querySelector(".league-shelf")?.dispatchEvent(new Event("dismiss"));
+      body.querySelector("[data-league-posts]")?.dispatchEvent(new Event("dismiss"));
+      for (const confirm of body.querySelectorAll("[data-guest-confirm]:checked, [data-design-confirm]:checked")) {
+        confirm.checked = false;
+        confirm.dispatchEvent(new Event("change"));
+      }
+    }).observe(root,{attributes:true,attributeFilter:["hidden"]});
+    function watchDetail(action, data, anchor, paint, publicSeries = false) {
+      const item = data[action], id = item?.id;
+      const live = action === "match" ? ["reserved","paired","reported"].includes(item?.state) :
+        item && !item.finished && !item.winner;
+      // Finished brackets rest. While a result is actually visible the
+      // same read-only timer must still be able to revoke that result.
+      watched = (live || publicSeries) && roundID(id) ? {action, id, data, anchor, paint, publicSeries} : null;
+      scheduleHome?.();
+    }
+    function detailChanged() {
+      if (!watched?.stale) return false;
+      notify(uiText("Die Ansicht hat sich geändert. Bitte aktualisieren."), true);
+      return true;
+    }
+    function detailPoll() {
+      const entry = watched;
+      if (!entry || entry.stale || root.hidden || document.hidden || busy || pendingReport || view.auth?.sessionIssue ||
+          !body.contains(entry.anchor) || pairing.reading() || root.querySelector("dialog[open]") ||
+          (entry.action === "match" || view.auth?.signedIn) && !leagueRevision()) return;
+      const {action, id, data, paint} = entry, ticket = sequence;
+      const current = () => entry === watched && ticket === sequence && !busy && !pendingReport &&
+        !root.hidden && !document.hidden && body.contains(entry.anchor) && !pairing.reading() &&
+        !root.querySelector("dialog[open]") && !view.auth?.sessionIssue;
+      const signature = d => JSON.stringify([d[action], d.tournamentId, !!d.manual, !!d.canEnd]);
+      return {action, id, current, apply(reply) {
+        if (!current()) return;
+        const next = reply?.data, item = next?.[action];
+        if (entry.publicSeries) {
+          // Losing visibility takes precedence over keyboard focus. Empty
+          // replies (timeouts and throttling) do not establish a revocation.
+          if (reply?.unavailable) paint();
+          else if (next?.action === action && item?.id === id) paint(next);
+          return;
+        }
+        if (action === "tournament" && reply?.unavailable) return staleCup();
+        if (!reply?.review) {
+          if (next?.action !== action || item?.id !== id || !Array.isArray(item.actions) ||
+              signature(next) === signature(data)) return;
+          if (action === "match") {
+            // A seat on the initial bracket does not survive a state change.
+            // Verify the same private round against the latest Home instead.
+            if (data.tournamentId !== next.tournamentId ||
+                ["game","mode","role","host","opponent","server","room"].some(k => item[k] !== data.match[k]) ||
+                !ownRound({...item, tournament:!!item.tournament, appPaired:!!item.appPaired}, leagueRevision())) return;
+            // A renewed lease must not replace the focused button, reset a
+            // draft or stop subsequent reads. All other changes use the
+            // normal detail checks below.
+            const withoutPresence = value => {
+              const {hostState,hostStateText,hostUntil,...match} = value.match;
+              return signature({...value,match});
+            };
+            if (syncHost && withoutPresence(next) === withoutPresence(data)) {
+              entry.data = next;
+              syncHost(item);
+              return;
+            }
+          } else if (!Array.isArray(item.players) || !Array.isArray(item.pairs) ||
+              ["organizer","name","mode","server","room"].some(k => item[k] !== data.tournament[k])) return;
+        }
+        // Never replace drafts, a reviewed score or keyboard focus. Require
+        // an explicit refresh before accepting actions with old permissions.
+        if (reply?.review || enteringResult() || body.contains(document.activeElement) ||
+            body.querySelector(".community-series-out:not(:empty),.guest-review--warning") ||
+            status.classList.contains("community-error")) {
+          entry.stale = true;
+          if (!status.textContent) notify(uiText("Die Ansicht hat sich geändert. Bitte aktualisieren."));
+          return;
+        }
+        const left = body.querySelector(".bracket")?.scrollLeft;
+        const x = window.scrollX, y = window.scrollY;
+        pairing.retire();
+        paint(next);
+        const fresh = body.querySelector(".bracket");
+        if (fresh && left) fresh.scrollLeft = left;
+        window.scrollTo(x, y);
+      }};
+    }
     function activate(name, source = {}) {
+      watched = null;
+      stopHost();
       pairing.retire();
       section = name;
       leagueOffer = undefined;
@@ -367,7 +474,7 @@
     }
     function update(next) {
       if (!next) return;
-      const accountChanged = next.auth?.accountRevision !== view.auth?.accountRevision;
+      const accountChanged = next.auth?.accountRevision !== view.auth?.accountRevision || next.auth?.portal !== view.auth?.portal;
       const hadLeagueAccess = !!leagueRevision();
       view = next;
       pairing.update();
@@ -414,6 +521,7 @@
       }
       syncRound?.();
       syncCupRoom?.();
+      checkHost();
       if (pendingReport) {
         const entry = next.reports?.find(r => r.matchId === pendingReport);
         if (entry && entry.state !== "pending") {
@@ -425,8 +533,14 @@
         }
       }
     }
-    async function request(method, args, ok) {
+    async function request(method, args, ok, onError) {
       if (busy) return;
+      if (watched && (["ClaimHost","Decision","ReviewGuest"].includes(method) || method === "Community" &&
+          ["end","manual","assign-report","join","leave","withdraw","start","winner","reopen"].includes(args[0].action))) {
+        if (detailChanged()) return;
+        // A lost response must never silently rearm a one-shot decision.
+        watched = null;
+      }
       const ticket = ++sequence;
       if (method === "Community" && (args[0].action.startsWith("league-") || ["round-series","cup-series"].includes(args[0].action)))
         leagueRead = ticket;
@@ -443,12 +557,15 @@
         if (ticket === sequence) {
           busy = false;
           root.removeAttribute("aria-busy");
+          // Both snapshots may have arrived while this request was busy.
+          if (watched) scheduleHome?.();
           if (deferred) queueMicrotask(resume);
         }
       }
       if (ticket !== sequence) return;
       if (!reply || uiText(reply.error)) {
         notify(uiText(reply?.error) || uiText("Keine Antwort vom Portal."), true);
+        if (reply?.error) onError?.(reply);
         return;
       }
       notify(reply.message === "Portal aktualisiert." ? "" : reply.message);
@@ -456,17 +573,17 @@
       if (ticket !== sequence && method !== "Login") return;
       ok?.(reply.data || reply, reply.assignment);
     }
-    const rpc = (action, data, done) => request("Community", [{ action, ...data }], done);
+    const rpc = (action, data, done, onError) => request("Community", [{ action, ...data }], done, onError);
     const jump = (name, fn, source) => { if (!busy) { activate(name, source); fn(); } };
-    function routeButton(text, name, load, source) {
+    function routeButton(text, name, load, source, allow) {
       const b = button(text, () => {
-        if (body.contains(b)) jump(name, load, source);
+        if (body.contains(b) && (!allow || allow())) jump(name, load, source);
       });
       return b;
     }
-    function playerButton(name, source, inline = false) {
+    function playerButton(name, source, inline = false, allow) {
       if (!supported) return node("strong", "", name);
-      const b = routeButton(name, uiText("Spieler"), () => profile(name), source);
+      const b = routeButton(name, uiText("Spieler"), () => profile(name), source, allow);
       if (inline) {
         b.className = "community-player";
         b.setAttribute("aria-label", uiText("Profil von ") + name);
@@ -546,12 +663,45 @@
       return false;
     }
 
-    function profile(name, page = 0) {
+    // Only a signed-in participant receives a match ID in a profile. A
+    // rematch can otherwise have the same players, outcome and duration.
+    function markDuel(m, row, selected, mode) {
+      if (m.mode !== mode || m.state !== "confirmed" || !["android","pc","draw"].includes(m.winner) ||
+          !Number.isSafeInteger(m.seconds) || m.seconds < 0) return;
+      const tag = node("span", "tag community-round-tag", uiText("Diese Runde"));
+      syncRound = () => {
+        const rounds = view.matches?.filter(entry => entry.id === selected.id);
+        const round = rounds?.length === 1 ? rounds[0] : null;
+        if (!body.contains(row) || !leagueRevision() || !selected.current() ||
+            round?.state !== "confirmed" || round.mode !== mode || round.host !== m.host ||
+            round.opponent !== m.guest || round.winner !== m.winner || round.seconds !== m.seconds) {
+          tag.remove();
+          row.removeAttribute("aria-current");
+          syncRound = undefined;
+          return;
+        }
+        if (!row.contains(tag)) {
+          row.setAttribute("aria-current", "true");
+          row.querySelector(".community-opponent").prepend(tag);
+        }
+      };
+      syncRound();
+    }
+
+    function profile(name, page = 0, selected) {
       if (busy) return;
+      syncRound = undefined;
       const field = input(16, name || "");
       const search = () => { if (field.value.trim()) profile(field.value.trim()); };
       const bar = actions(label(uiText("Spielername"), field), button(uiText("Profil laden"), search, ""));
-      const { mode, tournamentId, page: listPage } = origin;
+      const { mode, tournamentId, page: listPage, matchProfile } = origin;
+      const fromMatch = matchProfile && matchProfile.name === name && matchProfile.account === leagueRevision()
+        ? matchProfile : null;
+      if (fromMatch) {
+        bar.prepend(routeButton(uiText("Zurück zur Begegnung"), uiText("Begegnungen"),
+          () => details(fromMatch.id, null, false, null, fromMatch), fromMatch.source,
+          () => !root.hidden && fromMatch.account === leagueRevision()));
+      }
       if (mode) bar.prepend(routeButton(uiText("Zur Rangliste"), uiText("Rangliste"), () => ladder(mode)));
       if (tournamentId) bar.prepend(routeButton(uiText("Zum Turnier"), uiText("Turniere"), () => tournament(tournamentId), { page: listPage }));
       else if (listPage !== undefined) bar.prepend(routeButton(uiText("Alle Turniere"), uiText("Turniere"), () => tournaments(listPage)));
@@ -567,12 +717,14 @@
         const image = portrait(p.name);
         const title = block("community-title", image,
           block("", heading(p.name), meta((p.host ? uiText("Android-App") : "PC") + uiText(" · Dabei seit ") + time(p.created))));
-        offerLeague(title, uiText("Liga-Profil"), mode || "bng", {name:p.name});
-        challenge(title, p.name, mode);
+        const preferredMode = fromMatch?.mode || mode;
+        offerLeague(title, uiText("Liga-Profil"), preferredMode || "bng", {name:p.name});
+        challenge(title, p.name, preferredMode);
         const history = block("community-history", heading(uiText("Spielverlauf von ") + p.name));
         body.append(title, stats, history);
         loadAvatar(image, p.name);
         if (!p.history.length) history.append(note(uiText("Noch keine Begegnungen.")));
+        const picked = roundID(selected?.id) ? p.history.filter(m => m.id === selected.id) : [];
         for (const m of p.history) {
           const other = p.name === m.guest ? m.host : m.guest;
           const info = [modes[m.mode], time(m.created)];
@@ -581,8 +733,9 @@
             historyResult(m, p.name));
           if (m.id) row.append(matchButton(m.id, { ...origin, history: { name:p.name, page } }));
           history.append(row);
+          if (picked.length === 1 && picked[0] === m) markDuel(m, row, selected, mode);
         }
-        body.append(paging(page, p.more, next => profile(p.name, next)));
+        body.append(paging(page, p.more, next => profile(p.name, next, selected)));
       });
     }
 
@@ -656,24 +809,43 @@
     }
     function showLeaguePanel(panel, focus) {
       syncRound = undefined;
+      body.querySelector(".league-shelf")?.dispatchEvent(new Event("dismiss"));
       body.replaceChildren(panel);
       const title = panel.querySelector("h3");
       title.tabIndex = -1;
       (focus || title).focus({preventScroll:true});
       panel.firstElementChild.scrollIntoView({block:"nearest"});
     }
-    function leagueLink(text, mode, {name = "", page = 0, days, personal = false, back, parent,
-      focusMine = false, focusAppointment = false} = {}) {
+    // The comparison is a separately paged, authenticated history. Never
+    // approximate it by filtering the visible page of the full profile.
+    function sharedHistory(data, name, page) {
+      const c = data.comparison, first = data.firstPlayedAt ?? 0;
+      if (!data.rivals || !user || name === user || !c ||
+          ![c.wins,c.draws,c.losses].every(n => Number.isSafeInteger(n) && n >= 0)) return false;
+      const total = c.wins + c.draws + c.losses, start = page * 20;
+      const {entries, more} = data.history;
+      return Number.isSafeInteger(total) && (!page || total > start) &&
+        entries.length === Math.min(total - start,20) && more === (total > start + 20) &&
+        Number.isSafeInteger(first) && (total ? first > 0 && first <= 8640000000000000 : first === 0) &&
+        entries.every(g => g?.name === user && g.rated === true && Number.isSafeInteger(g.at) &&
+          g.at > 0 && g.at <= 8640000000000000 && ["S","U","N"].includes(g.result));
+    }
+    function leagueLink(text, mode, {name = "", page = 0, days, personal = false, rivals = false, back, parent,
+      focusMine = false, focusAppointment = false, openBook = false} = {}) {
       const book = periods.has(days);
       const action = personal ? "league-personal" : book ? "league-records" : name ? "league-profile" : "league-table";
       const args = {mode};
       if (book) args.days = days;
-      else if (name && !personal) Object.assign(args, {name, page});
+      else if (name && !personal) {
+        Object.assign(args, {name, page});
+        if (rivals) args.rivals = true;
+      }
       return leagueReadLink(text, action, args, (d, link, accountRevision) => {
         const data = personal ? d.leaguePersonal : book ? d.leagueRecords : name ? d.leagueProfile : d.leagueTable;
         if (data?.mode !== mode || (personal ? !validPersonal(data) : book ? !validRecords(data, days) : name
           ? data.name !== name || !Array.isArray(data.stats?.form) || data.history?.page !== page ||
-              !Array.isArray(data.history.entries)
+              !Array.isArray(data.history.entries) || !window.BngLeagueShelf.valid(data.shelf,mode) || (data.rivals ?? false) !== rivals ||
+              (rivals && !sharedHistory(data, name, page))
           : !data.threshold || !Array.isArray(data.players))) {
           return notify(uiText("Für diese Auswahl sind keine Liga-Daten verfügbar."), true);
         }
@@ -688,7 +860,7 @@
           leagueBack(prior, accountRevision);
         const nav = actions(close);
         for (const [key, title] of Object.entries(modes)) {
-          const tab = leagueLink(title, key, {name, days, personal, back:prior});
+          const tab = leagueLink(title, key, {name, days, personal, rivals, back:prior});
           tab.setAttribute("aria-pressed", String(mode === key));
           tab.classList.toggle("btn--secondary", mode !== key);
           nav.append(tab);
@@ -701,14 +873,17 @@
           if (!name || name === user) {
             mine = leagueLink(uiText("Meine Liga"), mode, {name, personal:true, parent:prior});
             nav.append(mine);
+            if (!name) nav.append(leagueEditorLink(uiText("Profil bearbeiten"),mode),
+              leaguePostsLink(uiText("Beiträge verwalten"),mode));
           }
-          if (name) leagueProfile(panel, data, prior);
+          if (name) leagueProfile(panel, data, prior, openBook);
           else {
             nav.append(leagueLink(uiText("Rekordbuch"), mode, {days:0, parent:prior}));
             leagueTable(panel, data);
           }
         }
         showLeaguePanel(panel, focusAppointment ? panel.querySelector(".league-appointment button") : focusMine && mine);
+        if (openBook) panel.querySelector("[data-guestbook]")?.focus();
       });
     }
 
@@ -1774,28 +1949,43 @@
       return n;
     }
 
-    function validGame(g, {mode, ref, name}, entry) {
-      if (g?.mode !== mode || g.ref !== ref || !gameKinds.has(g.kind) || ![1,3].includes(g.bestOf) ||
-          ![uiText(g.title), g.cup, g.rated].every(flag => typeof flag === "boolean") ||
-          !Number.isSafeInteger(g.at) || g.at < 1 || g.at > 8640000000000000 ||
-          !Number.isSafeInteger(g.seconds) || g.seconds < 0 || !Array.isArray(g.rounds) ||
-          !leagueName(g.host) || !leagueName(g.guest) || g.host.toLowerCase() === g.guest.toLowerCase() ||
-          ![g.host,g.guest].includes(entry.name)) return false;
+    function finishedWins(g) {
+      if (!g || ![1,3].includes(g.bestOf) || !Array.isArray(g.rounds) ||
+          !Number.isSafeInteger(g.seconds) || g.seconds < 0 || g.seconds > 86400 * g.rounds.length) return;
       // A best-of-three can contain any number of draws. No round can
       // follow the second win, or the first round of a best-of-one.
       const wins = {host:0,guest:0,draw:0};
       let done = false;
       for (const side of g.rounds) {
-        if (done || !["host","guest","draw"].includes(side)) return false;
+        if (done || !["host","guest","draw"].includes(side)) return;
         wins[side]++;
         done = g.bestOf === 1 || wins.host === 2 || wins.guest === 2;
       }
-      if (!done || wins.host !== g.hostWins || wins.guest !== g.guestWins || wins.draw !== g.draws) return false;
+      if (done) return wins;
+    }
+
+    function validGame(g, {mode, ref, name}, entry, postLink = false) {
+      if (!g || g.ref !== ref || !gameKinds.has(g.kind) ||
+          ![g.title, g.cup, g.rated].every(flag => typeof flag === "boolean") ||
+          !Number.isSafeInteger(g.at) || g.at < 1 || g.at > 8640000000000000 ||
+          !leagueName(g.host) || !leagueName(g.guest) || g.host.toLowerCase() === g.guest.toLowerCase() ||
+          ![g.host,g.guest].includes(postLink ? name : entry.name)) return false;
+      // Only an explicitly resolved post can cross leagues. The request's
+      // mode still identifies the source profile to check on the server.
+      if (postLink) {
+        if (g.postLink !== true || !["bng","roper"].includes(g.mode) || g.at > entry.at ||
+            g.cup !== (g.kind === "cup") || !g.cup && g.title !== (g.kind === "title") ||
+            g.kind === "friendly" && g.rated || g.kind === "rematch" && !g.rated ||
+            (g.title || g.kind === "formal" || g.kind === "qualifier") && (!g.rated || g.bestOf !== 3)) return false;
+      } else if (g.mode !== mode || g.postLink !== undefined && g.postLink !== false) return false;
+      const wins = finishedWins(g);
+      if (!wins || wins.host !== g.hostWins || wins.guest !== g.guestWins || wins.draw !== g.draws) return false;
+      if (postLink) return true;
       if (!name) {
         if (!g.rated) return false;
         if (entry.start === undefined) return true;
         const winner = wins.host > wins.guest ? g.host : wins.host < wins.guest ? g.guest : "";
-        return uiText(g.title) && entry.start === g.at && winner === entry.name;
+        return g.title && entry.start === g.at && winner === entry.name;
       }
       // Profile history shows the score from its owner's perspective.
       const host = g.host === name;
@@ -1805,15 +1995,70 @@
         entry.score === mine + ":" + other && entry.result === (mine === other ? "U" : mine > other ? "S" : "N");
     }
 
-    function offerGame(row, entry, index, context, label) {
-      if (typeof entry.ref !== "string" || !/^[0-9a-f]{64}$/.test(entry.ref)) return;
-      const args = {...context, ref:entry.ref};
+    // A public game never provides a route to a private round by name alone.
+    // Resolve the same reference again on click, then compare the complete
+    // order of rounds with the result the player selected.
+    function ownGameMatch(reply, shown) {
+      const g = reply?.leagueGame, m = reply?.match;
+      if (reply?.action!=="league-game-match" || reply.communityApi!==1 || !g || !m ||
+          !["ref","mode","kind","rated","cup","title","bestOf","host","guest","at","seconds",
+            "hostWins","guestWins","draws","personal","postLink"].every(k=>g[k]===shown[k]) ||
+          !Array.isArray(g.rounds) || g.rounds.length!==shown.rounds.length ||
+          !g.rounds.every((result,i)=>result===shown.rounds[i])) return false;
+      const winner = {host:"android",guest:"pc",draw:"draw"}[shown.rounds.at(-1)];
+      return roundID(m.id) && !m.tournament && !reply.tournamentId && m.state==="confirmed" &&
+        m.role===(shown.host===user ? "host" : "guest") && m.winner===winner && m.host===shown.host &&
+        m.opponent===shown.guest && m.mode===shown.mode && Number.isSafeInteger(m.seconds) &&
+        m.seconds>=0 && m.seconds<=86400 && Array.isArray(m.actions) && !m.actions.length;
+    }
+
+    function offerGame(row, entry, index, context, label, parent, postLink = false) {
+      const ref = postLink ? entry.postRef : entry.ref;
+      if (typeof ref !== "string" || !/^[0-9a-f]{64}$/.test(ref)) return;
+      const args = {...context, ref};
       const link = leagueReadLink(uiText("Partie ansehen"), "league-game", args, ({leagueGame:game}, source, accountRevision) => {
-        if (!validGame(game, args, entry)) return notify(uiText("Die Partie passt nicht zu diesem Eintrag."), true);
-        const prior = {source, nodes:[...body.childNodes], label:args.name ? uiText("Zum Liga-Profil") : uiText("Zum Rekordbuch")};
-        const panel = node("section", "community-league league-game", actions(leagueBack(prior, accountRevision)));
-        leagueGame(panel, game);
-        showLeaguePanel(panel);
+        if (!validGame(game, args, entry, postLink)) return notify(uiText("Die Partie passt nicht zu diesem Eintrag."), true);
+        const title = args.name ? uiText("Zum Liga-Profil") : uiText("Zum Rekordbuch");
+        paint(game, leagueBack({source, nodes:[...body.childNodes], label:title}, accountRevision));
+        function paint(current, close) {
+          const nav = actions(close);
+          const panel = node("section", "community-league league-game", nav);
+          leagueGame(panel, current);
+          if ([current.host,current.guest].includes(user)) {
+            // Re-resolve the original history / record / post reference. A
+            // report can change a public profile, so refresh its page too.
+            const back = text => leagueReadLink(text,"league-game",args,({leagueGame:fresh})=>{
+              if (!validGame(fresh,args,entry,postLink) || fresh.mode!==current.mode ||
+                  fresh.host!==current.host || fresh.guest!==current.guest || fresh.at!==current.at)
+                return notify(uiText("Die Partie passt nicht zu diesem Eintrag."),true);
+              paint(fresh,leagueLink(title,args.mode,{...context,back:parent}));
+            });
+            nav.append(...gamePostLinks("league-game-report",args,current,back));
+            if (current.personal===true && current.rated && !current.title && !current.cup &&
+                ["regular","rematch"].includes(current.kind)) {
+              const personalLink = label => leagueReadLink(label,"league-game-match",args,reply=>{
+                if (!ownGameMatch(reply,current)) return notify(uiText("Die Partie passt nicht zu diesem Eintrag."),true);
+                const returnLink = back(uiText("Zurück zur Partie"));
+                const refresh = personalLink(uiText("Aktualisieren"));
+                returnLink.classList.add("league-personal-back");
+                // Retire the entire private detail before either read. A revoked
+                // source must leave no scores, permissions or stale controls.
+                function retire() {
+                  if (busy || root.hidden || !body.contains(returnLink) || leagueRevision()!==accountRevision) return;
+                  watched = null;
+                  syncRound = undefined;
+                  body.replaceChildren(actions(returnLink,refresh));
+                }
+                for (const control of [returnLink,refresh]) control.addEventListener("click",retire,true);
+                details(reply.match.id,null,false,{match:reply.match,returnLink,refresh});
+              });
+              const personal = personalLink(uiText("Zur Begegnung"));
+              personal.classList.add("league-personal-link");
+              nav.append(personal);
+            }
+          }
+          showLeaguePanel(panel);
+        }
       });
       link.setAttribute("aria-label", uiText("Partie ansehen · ") + label + uiText(" · Eintrag ") + (index + 1));
       link.classList.add("league-game-link");
@@ -1861,7 +2106,7 @@
       const minutes = Math.floor(g.seconds / 60), seconds = g.seconds % 60;
       const duration = [minutes && minutes + uiText(" Min."), seconds && seconds + uiText(" Sek.")].filter(Boolean).join(" ") || uiText("Dauer unbekannt");
       const summary = block("league-strip", node("strong", "league-outcome", result),
-        node("span", "", g.draws + uiText(" Remis")), leagueTime(g.at), node("span", "", duration));
+        node("span", "", g.draws + uiText(" Remis")), ...(g.at ? [leagueTime(g.at)] : []), node("span", "", duration));
       panel.append(block("league-scoreboard", strip, block("league-versus", side(g.host, uiText("Gastgeber")), score,
         side(g.guest, uiText("Gast"))), summary));
       const rounds = node("ol", "league-rounds");
@@ -1908,7 +2153,7 @@
           player.setAttribute("aria-label", uiText("Liga-Profil von ") + entry.name);
           player.prepend(portrait(entry.name));
           const row = block("league-record-entry", player, render(entry));
-          offerGame(row, entry, index, {mode,days}, proof + " · " + entry.name);
+          offerGame(row, entry, index, {mode,days}, proof + " · " + entry.name, prior);
           box.append(row);
         }
         return box;
@@ -1975,7 +2220,461 @@
           (t.players < 2 ? uiText(" · Reguläre Titelvergabe ruht") : ""))));
     }
 
-    function leagueProfile(panel, p, prior) {
+    // The authenticated collection includes hidden posts. Go verifies the
+    // portal receipt and resolves all game and post identifiers privately.
+    // Keep the precise controller selection in memory. A score, opponent
+    // or date alone can never disambiguate two identical games.
+    function gamePostLinks(action,fields,game,back,own = () => true) {
+      const accountRevision = leagueRevision(), name = user;
+      const host = game.host===name;
+      const opponent = host ? game.guest : game.host;
+      const mine = host ? game.hostWins : game.guestWins;
+      const other = host ? game.guestWins : game.hostWins;
+      // Both editors resolve the same private game. Each click creates a
+      // new read, editor and approval bound to just one contribution type.
+      function offer(kind,text) {
+        const link = button(text,event=>open(kind,event));
+        link.classList.add("league-"+kind+"-link");
+        return link;
+      }
+      async function open(directKind,event) {
+        const link = event.currentTarget;
+        if (event.detail>1 || busy || root.hidden || !body.contains(link) ||
+            !accountRevision || accountRevision!==leagueRevision() || name!==user || !own()) return;
+        const refresh = back(uiText("Zurück zur Partie"));
+        refresh.classList.add("league-report-back");
+        const mount = block("league-own-posts");
+        const panel = node("section","community-league",actions(refresh),mount);
+        const live = () => !busy && !root.hidden && body.contains(mount) &&
+          accountRevision===leagueRevision() && name===user;
+        const active = () => live() && own();
+        // Erase the old view before each read, even when permission to
+        // see the original contribution has just been revoked.
+        refresh.addEventListener("click",()=>{ if (live()) mount.replaceChildren(); },true);
+        syncRound = undefined;
+        body.replaceChildren(panel);
+        const pending = rpc(action,{...fields,accountRevision},reply=>{
+          if (!live()) return;
+          const data = reply?.leaguePosts;
+          const i = data?.targetIndex;
+          function target(projection) {
+            const row = projection.games[i];
+            return row && row.name===opponent && row.score===mine+":"+other && row.rated===game.rated &&
+              row.result===(mine===other ? "U" : mine>other ? "S" : "N") &&
+              row.at===(game.at ?? data.games[i].at);
+          }
+          if (!own() || !Number.isInteger(i) || i<0 || i>=20 || !Number.isSafeInteger(data.page) ||
+              !validPosts(reply,action,name,game.mode,data.page) || !target(data))
+            return notify(uiText("Die Partie passt nicht zu diesem Eintrag."),true);
+          function render(next,message) {
+            const receipt = node("p","note",message);
+            receipt.setAttribute("role","status");
+            mount.replaceChildren(receipt);
+            refresh.disabled = false;
+            refresh.focus();
+            notify("");
+          }
+          const commit = postCommit({data,mount,refresh,accountRevision,live:active,render,target,directKind});
+          window.BngLeaguePosts.build({data,mount,button,node,block,actions,label,timestamp,note,
+            live:active,commit,directKind,returnToGame:()=>refresh.click()});
+        });
+        await finishLeagueRead(pending);
+        if (live() && !mount.querySelector(".post-editor")) refresh.focus();
+      }
+      return [offer("report",uiText("Mein Spielbericht")),offer("favorite",uiText("Mein Lieblingsduell"))];
+    }
+
+    function validPosts(reply,action,name,mode,page) {
+      const data = reply?.leaguePosts;
+      return reply?.action === action && data?.mode === mode && data.name === name &&
+        data.page === page && window.BngLeaguePosts.valid(data);
+    }
+
+    function postCommit({data,mount,refresh,accountRevision,live,render,target,directKind}) {
+      const {mode,name} = data;
+      const posts = window.BngLeaguePosts;
+      const uncertain = () => uiText("Die Änderung ist nicht bestätigt. Prüfe zuerst deine Beiträge.");
+      return async function commit(action,ref,text) {
+        const command = /^league-(add|edit|delete)-(gallery|favorite|report)$/.exec(action);
+        if (!live() || !command || !validRef(ref) || typeof text !== "string") return;
+        const [,op,kind] = command;
+        const remove = op==="delete", add = op==="add";
+        const entry = !add && data.entries.find(e => e.kind===kind && (remove?e.deleteRef:e.editRef)===ref);
+        const game = add && kind!=="gallery" ? data.games.findIndex(g=>g[kind+"Ref"]===ref) : -1;
+        if (add ? (kind==="gallery" ? data.galleryRef!==ref : game<0) : !entry || (remove && text!=="")) return;
+        if (target && (kind!==directKind || remove || data.targetIndex!==(add ? game : entry.gameIndex))) return;
+        const caption = text.replace(/\r\n?/g,"\n").trim();
+        const waiting = note(uiText("Beitrag wird gespeichert …"));
+        mount.replaceChildren(waiting);
+        refresh.disabled = true;
+        const pending = rpc(action,{mode,page:data.page,ref,text,accountRevision},d => {
+          if (!live() || !mount.contains(waiting)) return;
+          if (!validPosts(d,action,name,mode,data.page) || target && !target(d.leaguePosts)) return notify(uncertain(),true);
+          const next = d.leaguePosts;
+          // The UI also checks the effect visible to the player. Never
+          // present an old or unrelated response as a successful change.
+          const rows = next.entries.filter(e => e.kind===kind);
+          const count = data.entries.filter(e => e.kind===kind).length;
+          if (!!next.guarded!==!!data.guarded || next.visible.includes(kind)!==data.visible.includes(kind) ||
+              rows.length!==count+(add?1:remove?-1:0) ||
+              rows.some(e=>e.editRef===ref || e.deleteRef===ref) ||
+              !remove && !rows.some(e => !e.removed && e.caption===caption &&
+                (add ? game<0 || e.gameIndex===game : e.at===entry.at && e.gameIndex===entry.gameIndex))) {
+            return notify(uncertain(),true);
+          }
+          render(next,uiText(remove ? "Dein Beitrag wurde gelöscht." : "Dein Beitrag wurde gespeichert."));
+        },reply => {
+          // Only the controller can distinguish a declined write from
+          // a lost receipt. Never retry, or reuse an old action reference.
+          if (reply.postsChanged!==true || !live() || !mount.contains(waiting)) return;
+          posts.conflict({mount,kind,caption,node,block,label});
+          refresh.disabled = false;
+          refresh.focus();
+        });
+        await personalReply(pending,() => {
+          if (accountRevision!==leagueRevision() || !body.contains(waiting)) return;
+          waiting.replaceWith(note(uncertain()));
+          refresh.disabled = false;
+          if (!root.hidden) refresh.focus();
+        });
+      };
+    }
+
+    function leaguePostsLink(text, mode, back, page = 0) {
+      const name = user;
+      const posts = window.BngLeaguePosts;
+      const changed = () => uiText("Deine Beiträge haben sich geändert. Lade sie erneut.");
+      const matches = (reply,action,n) => validPosts(reply,action,name,mode,n);
+      return leagueReadLink(text,"league-posts",{mode,page},(reply,link,accountRevision) => {
+        if (!matches(reply,"league-posts",page)) return notify(changed(),true);
+        const prior = back || {mode,source:link,nodes:[...body.childNodes],label:uiText("Zur Liga-Tabelle")};
+        function render(data,message = "") {
+          // Back always fetches the visitor projection. The private list
+          // never becomes a return destination for a public profile.
+          const profile = leagueLink(uiText("Zum Liga-Profil"),mode,{name,page:data.page,back:prior});
+          const refresh = leaguePostsLink(uiText("Beiträge neu laden"),mode,prior,data.page);
+          const mount = block("league-own-posts");
+          const panel = node("section","community-league",actions(profile,refresh),mount);
+          const live = () => !busy && !root.hidden && body.contains(mount) && user === name &&
+            accountRevision && accountRevision === leagueRevision();
+          async function changePage(n) {
+            if (!live() || !Number.isSafeInteger(n) || n<0 || n>1000000 ||
+                !(n===data.page-1 || n===data.page+1 && data.more)) return;
+            mount.dispatchEvent(new Event("dismiss"));
+            const pending = rpc("league-posts",{mode,page:n,accountRevision},d => {
+              if (!live()) return;
+              if (!matches(d,"league-posts",n)) return notify(changed(),true);
+              render(d.leaguePosts);
+            });
+            await finishLeagueRead(pending);
+          }
+          const commit = postCommit({data,mount,refresh,accountRevision,live,render});
+          posts.build({data,mount,button,node,block,actions,label,timestamp,note,live,commit,page:changePage});
+          if (message) {
+            const status = node("p","note",message);
+            status.setAttribute("role","status");
+            panel.insertBefore(status,mount);
+          }
+          showLeaguePanel(panel);
+          notify("");
+        }
+        render(reply.leaguePosts);
+      });
+    }
+
+    function leagueEditorLink(text, mode, back, page = 0) {
+      const name = user;
+      const editor = window.BngLeagueEditor;
+      const valid = v => v?.mode === mode && v.name === name && validRef(v.ref) && editor.valid(v.design) && editor.validPins(v) &&
+        Array.isArray(v.pins) && v.pins.length <= 3 && v.pins.every(p => typeof p === "string" && p.trim());
+      return leagueReadLink(text,"league-editor",{mode},(reply,link,accountRevision) => {
+        const data = reply.leagueEditor;
+        if (!valid(data) || (reply.action !== undefined && reply.action !== "league-editor")) {
+          return notify(uiText("Diese Ligaansicht ist nicht verfügbar."),true);
+        }
+        // A visitor read must never reuse the private response, even on cancel.
+        const prior = back || {mode,source:link,nodes:[...body.childNodes],label:uiText("Zur Liga-Tabelle")};
+        const profile = leagueLink(uiText("Zum Liga-Profil"),mode,{name,page,back:prior});
+        const mount = block("league-design");
+        const panel = node("section","community-league",actions(profile),mount);
+        const live = () => !busy && !root.hidden && body.contains(mount) && user === name &&
+          accountRevision && accountRevision === leagueRevision();
+        editor.build({data,mount,button,node,block,actions,portrait,note,label,live,commit});
+        showLeaguePanel(panel);
+        async function commit(design) {
+          const waiting = note(uiText("Ligaprofil wird gespeichert …"));
+          mount.replaceChildren(waiting);
+          const pending = rpc("league-save",{mode,accountRevision,design,ref:data.ref},d => {
+            if (!live() || !mount.contains(waiting)) return;
+            const saved = d.leagueEditor;
+            if ((d.action !== undefined && d.action !== "league-save") || !valid(saved) ||
+                data.ref === saved.ref || !editor.same(design,saved.design)) {
+              return notify(uiText("Speichern nicht bestätigt. Prüfe dein Profil vor einer weiteren Änderung."),true);
+            }
+            const status = heading(uiText("Dein Ligaprofil ist gespeichert."));
+            mount.replaceChildren(status,actions(leagueEditorLink(uiText("Profil bearbeiten"),mode,prior,page)));
+            status.tabIndex = -1;
+            status.focus();
+            notify("");
+          });
+          await personalReply(pending,() => {
+            if (accountRevision !== leagueRevision() || !body.contains(waiting)) return;
+            waiting.replaceWith(note(uiText("Prüfe dein Ligaprofil, bevor du erneut speicherst.")));
+            if (!root.hidden) profile.focus();
+          });
+        }
+      });
+    }
+
+    const guestText = value => typeof value === "string" && value.trim().length > 0 &&
+      value.length <= 480 && [...value].length <= 240 &&
+      !/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u.test(value);
+    const visibleBook = book => Array.isArray(book?.entries) && book.entries.length <= 100 &&
+      book.entries.every(e => typeof e?.name === "string" && e.name.trim() && guestText(e.caption) &&
+        Number.isSafeInteger(e.at) && e.at > 0 && e.at <= 8640000000000000);
+
+    function leagueGuestbook(panel, banner, p, prior, expanded) {
+      const {name,mode,guestbook:book,history:{page}} = p;
+      if (!visibleBook(book)) return;
+      const accountRevision = leagueRevision(), author = user, rivals = p.rivals === true;
+      const current = () => !busy && accountRevision && accountRevision === leagueRevision() &&
+        author === user && !root.hidden && body.contains(box);
+      const title = uiText("Gästebuch");
+      const box = node("section", "league-guestbook");
+      box.dataset.guestbook = "";
+      box.tabIndex = -1;
+      box.setAttribute("aria-label", title);
+      box.hidden = !expanded;
+      const toggle = button(title, () => {
+        if (!current()) return;
+        box.hidden = !box.hidden;
+        toggle.setAttribute("aria-expanded", String(!box.hidden));
+        if (!box.hidden) box.focus();
+      });
+      toggle.dataset.leagueGuestbook = "";
+      toggle.setAttribute("aria-expanded", String(!box.hidden));
+      banner.append(toggle);
+      const refresh = leagueLink(uiText("Gästebuch aktualisieren"), mode,
+        {name,page,rivals,back:prior,openBook:true});
+      refresh.dataset.guestRefresh = "";
+      const top = block("league-guest-heading", node("h4","subhead",title + " · " + name),refresh);
+      const list = block("league-guest-list");
+      if (!book.entries.length) list.append(note(uiText("Noch keine Grüße.")));
+      const owner = name === author;
+      const tools = block("league-guest-tools");
+      let composer;
+      function cancelAction() {
+        tools.replaceChildren();
+        if (composer) composer.hidden = false;
+        list.querySelectorAll("button").forEach(b => { b.disabled = false; });
+      }
+      toggle.addEventListener("click",cancelAction);
+      box.addEventListener("dismiss",cancelAction);
+
+      function manage(entry,edit) {
+        const source = button(uiText(edit ? "Gruß bearbeiten" : "Gruß löschen"),() => {
+          if (!current() || box.hidden || !box.contains(source) || tools.hasChildNodes()) return;
+          list.querySelectorAll("button").forEach(b => { b.disabled = true; });
+          if (composer) {
+            composer.hidden = true;
+            resetConsent();
+          }
+          const cancel = button(uiText("Abbrechen"),() => {
+            if (!current() || !box.contains(cancel)) return;
+            cancelAction();
+            source.focus();
+          });
+          const ref = edit ? entry.editRef : entry.deleteRef;
+          tools.append(node("strong","",entry.name + " · " + time(entry.at)));
+          if (edit) {
+            const field = node("textarea");
+            field.rows = 3;
+            field.autocomplete = "off";
+            field.spellcheck = false;
+            field.value = entry.caption;
+            field.setAttribute("aria-label",uiText("Gruß ändern"));
+            const check = node("input");
+            check.type = "checkbox";
+            check.dataset.guestConfirm = "";
+            check.setAttribute("aria-label",uiText("Änderung bestätigen"));
+            const submit = button(uiText("Änderung speichern"),() => {
+              if (!current() || box.hidden || !box.contains(submit) || !check.checked ||
+                  approved !== field.value || !guestText(approved) || approved.trim() === entry.caption) return;
+              write("league-guest-edit",ref,approved.trim());
+            },"");
+            let approved = "";
+            const count = node("span","meta");
+            function validate() {
+              const text = field.value;
+              check.disabled = !guestText(text) || text.trim() === entry.caption;
+              submit.disabled = check.disabled || !check.checked || text !== approved;
+              field.setAttribute("aria-invalid",String(!guestText(text)));
+              count.textContent = (text.length > 480 ? "240+" : [...text].length) + " / 240";
+            }
+            field.addEventListener("input",() => { check.checked = false; approved = ""; validate(); });
+            check.addEventListener("change",() => { approved = check.checked ? field.value : ""; validate(); });
+            validate();
+            tools.append(label(uiText("Gruß ändern"),field),node("label","league-guest-consent",check,
+              node("span","",uiText("Die Änderung wird im Gästebuch von %s veröffentlicht.",name))),actions(count,cancel,submit));
+            field.focus();
+          } else {
+            const remove = button(uiText("Endgültig löschen"),() => {
+              if (current() && !box.hidden && box.contains(remove)) write("league-guest-delete",ref,"");
+            },"");
+            remove.dataset.guestRemove = "";
+            tools.append(node("p","",entry.caption),note(uiText("Diesen Gruß im Gästebuch von %s endgültig löschen?",name)),
+              actions(cancel,remove));
+            cancel.focus();
+          }
+        });
+        return source;
+      }
+
+      function addEntry(e) {
+        const content = block("",node("strong","",e.name),timestamp(e.at,"meta"),node("p","",e.caption));
+        const entry = node("article","league-greeting",portrait(e.name),content);
+        entry.dataset.guestEntry = "";
+        const mine = !owner && e.name === author;
+        if ((owner || mine) && validRef(e.deleteRef) && e.deleteRef !== e.editRef) {
+          const commands = actions();
+          if (mine && validRef(e.editRef)) commands.append(manage(e,true));
+          commands.append(manage(e,false));
+          content.append(commands);
+        }
+        list.append(entry);
+      }
+      for (const e of book.entries) addEntry(e);
+      box.append(top,list,tools);
+      panel.append(box);
+      if (book.entries.length === 100) {
+        box.append(note(uiText("Dieses Gästebuch ist voll.")));
+        return;
+      }
+      if (!accountRevision || author.toLowerCase() === name.toLowerCase() || !validRef(book.ref)) return;
+      const editor = block("league-guest-editor");
+      composer = editor;
+      const caption = node("textarea");
+      caption.dataset.guestCaption = "";
+      caption.setAttribute("aria-label",uiText("Gruß hinterlassen"));
+      caption.rows = 2;
+      caption.autocomplete = "off";
+      caption.spellcheck = false;
+      const count = node("span","meta");
+      const confirm = node("input");
+      confirm.type = "checkbox";
+      confirm.dataset.guestConfirm = "";
+      confirm.setAttribute("aria-label",uiText("Öffentlich eintragen"));
+      const consent = node("label","league-guest-consent", confirm,
+        node("span","",uiText("Mein Gruß wird öffentlich im Gästebuch von %s angezeigt.",name)));
+      const send = button(uiText("Eintragen"), submit, "");
+      send.dataset.guestSend = "";
+      const hint = note(uiText("Prüfe Text und Zeichenlänge."));
+      let approved = "";
+      function check() {
+        const text = caption.value;
+        count.textContent = (text.length > 480 ? "240+" : [...text].length) + " / 240";
+        const valid = guestText(text);
+        hint.hidden = valid || !text;
+        caption.setAttribute("aria-invalid",String(!hint.hidden));
+        confirm.disabled = !valid;
+        send.disabled = !valid || !confirm.checked || approved !== text;
+      }
+      function resetConsent() {
+        approved = "";
+        confirm.checked = false;
+        check();
+      }
+      caption.addEventListener("input", resetConsent);
+      confirm.addEventListener("change", () => {
+        approved = confirm.checked ? caption.value : "";
+        check();
+      });
+      toggle.addEventListener("click", resetConsent);
+      editor.append(label(uiText("Gruß hinterlassen"),caption), hint,consent, actions(count,send));
+      box.append(editor);
+      check();
+
+      async function submit() {
+        if (!current() || box.hidden || !box.contains(editor) || !confirm.checked ||
+            approved !== caption.value || !guestText(approved)) return;
+        write("league-guest",book.ref,approved.trim());
+      }
+
+      async function write(action,ref,text) {
+        const create = action === "league-guest", remove = action === "league-guest-delete";
+        const waiting = note(uiText(create ? "Gruß wird eingetragen …" : "Gästebuch wird aktualisiert …"));
+        // Retire all controls before the RPC, including the composer and other rows.
+        box.replaceChildren(top,waiting);
+        refresh.disabled = true;
+        const args = {mode,name,page,accountRevision,ref};
+        if (!remove) args.text = text;
+        if (rivals) args.rivals = true;
+        const pending = rpc(action,args,d => {
+          if (!current() || !box.contains(waiting)) return;
+          const next = d.leagueProfile, fresh = next?.guestbook;
+          if ((d.action !== undefined && d.action !== action) || next?.mode !== mode ||
+              next.name !== name || !Array.isArray(next.stats?.form) || next.history?.page !== page ||
+              !Array.isArray(next.history.entries) || (next.rivals ?? false) !== rivals ||
+              rivals && !sharedHistory(next,name,page) || !visibleBook(fresh) ||
+              (owner || fresh.entries.length === 100 ? !!fresh.ref : !validRef(fresh.ref) || fresh.ref === ref) ||
+              fresh.entries.some(e => e.editRef === ref || e.deleteRef === ref) ||
+              !remove && !fresh.entries.some(e => e.name === author && e.caption === text &&
+                (create || validRef(e.editRef) && validRef(e.deleteRef)))) {
+            return notify(uiText("Dein Eintrag ist nicht bestätigt. Prüfe zuerst das Gästebuch."),true);
+          }
+          panel.replaceChildren(panel.firstElementChild);
+          leagueProfile(panel,next,prior,true);
+          notify(uiText(create ? "Dein Gruß steht im Gästebuch." : remove ? "Der Gruß wurde gelöscht." : "Dein Gruß wurde geändert."));
+          panel.querySelector("[data-guestbook]").focus();
+        });
+        // When the write may have reached the portal, only a new read can
+        // issue another reference. Do not reuse the draft or its consent.
+        await personalReply(pending, () => {
+          if (accountRevision !== leagueRevision() || !body.contains(waiting)) return;
+          waiting.replaceWith(note(uiText("Prüfe das Gästebuch, bevor du erneut schreibst.")));
+          refresh.disabled = false;
+          if (!root.hidden) refresh.focus();
+        });
+      }
+    }
+
+    function leagueHonor(cabinet,p) {
+      const author = user, accountRevision = leagueRevision();
+      if (!cabinet || !accountRevision || !leagueName(p.name) ||
+          author.toLowerCase()===p.name.toLowerCase()) return;
+      const active = () => !busy && !root.hidden && author===user &&
+        accountRevision===leagueRevision() && body.contains(cabinet);
+      window.BngLeagueHonors.render({cabinet,p,node,button,label,validRef,active,
+        async commit(ref,text,waiting) {
+          const action = "league-nominate";
+          const args = {name:p.name,mode:p.mode,page:p.history.page,ref,text,accountRevision};
+          if (p.rivals) args.rivals = true;
+          const success = uiText("Dein Vorschlag liegt zur Prüfung vor.");
+          const unclear = uiText("Die Übertragung ist unklar. Der Vorschlag kann bereits zur Prüfung vorliegen.");
+          function finish(message,error) {
+            if (author!==user || accountRevision!==leagueRevision() || !body.contains(waiting)) return;
+            notify("");
+            const receipt = node("p",error ? "community-error" : "note",message);
+            receipt.setAttribute("role","status");
+            receipt.tabIndex = -1;
+            waiting.replaceWith(receipt);
+            if (cabinet.open && !root.hidden) receipt.focus();
+          }
+          const pending = rpc(action,args,d => {
+            if (!active() || !body.contains(waiting)) return;
+            if (d.communityApi===1 && d.action===action && status.textContent===success) finish(success,false);
+            else finish(unclear,true);
+          });
+          await personalReply(pending,()=>{
+            const error = status.classList.contains("community-error") && status.textContent;
+            finish(error && error!==uiText("Die Desktop-Verbindung ist unterbrochen.") &&
+              error!==uiText("Keine Antwort vom Portal.") ? error : unclear,true);
+          });
+        }
+      });
+    }
+
+    function leagueProfile(panel, p, prior, openBook = false) {
       const {mode, stats:s, history:h} = p;
       const image = prior.source.closest(".community-title")?.querySelector("img")?.cloneNode() || portrait(p.name);
       const name = block("league-title", node("p", "", uiText("Liga-Profil · ") + modes[mode]), heading(p.name));
@@ -1985,6 +2684,10 @@
       if (["blue","mint","rose"].includes(p.accent)) banner.classList.add("league-" + p.accent);
       if (p.champion) name.append(node("strong", "tag", modes[mode] + uiText("-Champion")));
       challenge(banner, p.name, mode);
+      if (p.name === user && leagueRevision()) {
+        banner.append(leagueEditorLink(uiText("Profil bearbeiten"),mode,prior,h.page),
+          leaguePostsLink(uiText("Beiträge verwalten"),mode,prior,h.page));
+      }
       const metric = (label, value) => block("", node("dt", "", label), node("dd", "", value));
       const outcomes = {S:"win", U:"draw", N:"loss"};
       const form = node("span", "league-form");
@@ -2002,25 +2705,60 @@
         metric(uiText(s.level), s.activity + uiText(" in 28 Tagen")),
         metric(uiText("Letzte 5 · neueste rechts"), s.form.length ? form : "–"));
       panel.append(banner, metrics);
-      if (p.bio) panel.append(node("details", "league-bio", node("summary", "", uiText("Über mich")), node("p", "", p.bio)));
-      if (p.comparison && p.name !== user) panel.append(block("league-threshold",
-        node("strong", "", uiText("Direktvergleich · ") + p.name + uiText(" gegen ") + user),
-        node("span", "", uiText("Bilanz von ") + p.name + " · " + stat(p.comparison))));
-      const history = block("league-history", heading(uiText("Begegnungen · ") + modes[mode]));
-      if (!h.entries.length) history.append(note(uiText("Noch keine Begegnungen in diesem Modus.")));
+      const cabinet = window.BngLeagueShelf.render({panel,p,node,timestamp});
+      leagueHonor(cabinet,p);
+      const rivals = p.rivals === true;
+      if (p.comparison && p.name !== user) {
+        const summary = block("league-threshold league-comparison",
+          node("strong", "", uiText("Direktvergleich · ") + p.name + uiText(" gegen ") + user),
+          node("span", "", uiText("Bilanz von ") + p.name + " · " + stat(p.comparison)));
+        if (rivals && p.firstPlayedAt) summary.append(node("span", "league-first",
+          uiText("Erste gemeinsame Wertung"), " · ", timestamp(p.firstPlayedAt)));
+        summary.append(leagueLink(uiText(rivals ? "Alle Begegnungen" : "Gemeinsame Partien"),
+          mode, {name:p.name, rivals:!rivals, back:prior}));
+        panel.append(summary);
+      }
+      const profileContext = {mode,name:p.name,page:h.page};
+      if (rivals) profileContext.rivals = true;
+      const postArea = kind => uiText(kind === "favorite" ? "Lieblingsduelle" : "Spielberichte") + " · " + p.name;
+      window.BngLeagueSections.render({panel,p,node,timestamp,
+        about() {
+          if (p.bio) panel.append(node("details", "league-bio", node("summary", "", uiText("Über mich")), node("p", "", p.bio)));
+        },
+        guest() { leagueGuestbook(panel, banner, p, prior, openBook); },
+        gameLink(container,m,index,kind) {
+          if (!m || m!==h.entries[index]) return;
+          offerGame(container,m,index,profileContext,postArea(kind)+uiText(" gegen ")+m.name,prior);
+        },
+        postLink(container,post,index,kind) {
+          offerGame(container,post,index,profileContext,postArea(kind),prior,true);
+        }
+      });
+      const title = rivals ? uiText("Gemeinsame Partien") + " · " : uiText("Begegnungen · ");
+      const history = block("league-history", heading(title + modes[mode]));
+      if (!h.entries.length) history.append(note(uiText(rivals ?
+        "Ihr habt in diesem Modus noch keine gewertete Partie gespielt." : "Noch keine Begegnungen in diesem Modus.")));
       for (const [index, m] of h.entries.entries()) {
         const info = [m.title && uiText("Titelduell"), m.cup && uiText("Turnier"), m.rated ? uiText("Gewertet") : uiText("Ohne Wertung")];
-        const row = block("row", node("strong", "", m.name), timestamp(m.at, "meta"),
-          meta(info.filter(Boolean).join(" · ")), node("strong", "", m.score), badge(outcomes[m.result]));
-        offerGame(row, m, index, {mode,name:p.name,page:h.page}, p.name + uiText(" gegen ") + m.name);
+        const labels = meta(info.filter(Boolean).join(" · "));
+        // A repeated opponent name next to "win" would make the score's
+        // perspective unclear. Name both sides and the actual winner.
+        const row = rivals ? block("row league-meeting",
+          block("league-date", timestamp(m.at, "meta"), labels),
+          block("rival-score", node("span", "", p.name), node("strong", "", m.score), node("span", "", m.name)),
+          node("b", "rival-outcome", m.result === "U" ? uiText("Remis") :
+            uiText("Sieg für ") + (m.result === "S" ? p.name : m.name))) :
+          block("row", node("strong", "", m.name), timestamp(m.at, "meta"), labels,
+            node("strong", "", m.score), badge(outcomes[m.result]));
+        offerGame(row, m, index, profileContext, p.name + uiText(" gegen ") + m.name, prior);
         history.append(row);
       }
       panel.append(history);
       if (h.page || h.more) {
         const nav = actions();
-        if (h.page) nav.append(leagueLink(uiText("Zurück"), mode, {name:p.name, page:h.page - 1, back:prior}));
+        if (h.page) nav.append(leagueLink(uiText("Zurück"), mode, {name:p.name, page:h.page - 1, rivals, back:prior}));
         nav.append(meta(uiText("Seite ") + (h.page + 1)));
-        if (h.more) nav.append(leagueLink(uiText("Weiter"), mode, {name:p.name, page:h.page + 1, back:prior}));
+        if (h.more) nav.append(leagueLink(uiText("Weiter"), mode, {name:p.name, page:h.page + 1, rivals, back:prior}));
         panel.append(nav);
       }
     }
@@ -2198,6 +2936,31 @@
       return link;
     }
 
+    // Only private match details may request this editor. A public
+    // tournament bracket (including the organizer's view) stays read-only.
+    function offerSeriesPosts(output,m,data,account) {
+      const s = data.series;
+      if (m.state!=="confirmed" || !["android","pc","draw"].includes(m.winner) ||
+          !s || s.state!=="done" || s.paused!==false ||
+          data.action!==(m.tournament ? "cup-series" : "round-series") || data.id!==m.id ||
+          data.previousRound || data.canCancelPaired || !gameKinds.has(s.kind) ||
+          (s.kind==="cup")!==!!m.tournament || s.mode!==m.mode || typeof s.rated!=="boolean" ||
+          !roundID(s.id) || !roundID(s.matchId) || s.id!==m.id && s.matchId!==m.id ||
+          ![1,3].includes(s.bestOf) || ![s.hostWins,s.guestWins,s.draws].every(n=>Number.isSafeInteger(n) && n>=0) ||
+          (s.bestOf===1 ? s.id!==s.matchId || s.hostWins+s.guestWins+s.draws!==1 :
+            s.id===s.matchId || Math.max(s.hostWins,s.guestWins)!==2 || Math.min(s.hostWins,s.guestWins)>=2) ||
+          s.matchId===m.id && m.winner!==(s.hostWins>s.guestWins ? "android" : s.hostWins<s.guestWins ? "pc" : "draw")) return;
+      const own = () => (m.role==="host" && m.host===user || m.role==="guest" && m.opponent===user) &&
+        ownRound({...m,tournament:!!m.tournament,appPaired:!!m.appPaired},account,true)?.winner===m.winner;
+      if (!own()) return;
+      const back = text => button(text,event=>{
+        if (!busy && !root.hidden && body.contains(event.currentTarget) && leagueRevision()===account)
+          details(m.id,null,true);
+      });
+      const game = {mode:s.mode,host:m.host,guest:m.opponent,hostWins:s.hostWins,guestWins:s.guestWins,rated:s.rated};
+      output.append(actions(...gamePostLinks("league-round-report",{mode:s.mode,id:s.id},game,back,own)));
+    }
+
     function seriesPanel(m, interrupt, tournamentId) {
       const panel = block("community-series");
       const output = block("community-series-out");
@@ -2214,7 +2977,10 @@
           const visit = navigation();
           const pending = rpc("cup-series", {id:m.id, mode:m.mode, ref:tournamentId, accountRevision:account}, data => {
             if (!panel.isConnected || root.hidden || visit !== navigation() || !own()) return;
-            if (verifiedCupScore(m, tournamentId, data)) appendSeriesScore(output, m, data.series);
+            if (verifiedCupScore(m, tournamentId, data)) {
+              appendSeriesScore(output, m, data.series);
+              offerSeriesPosts(output,m,data,account);
+            }
             else output.append(meta(uiText("Prüfe die aktuelle Paarung über „Zum Turnier“.")));
           });
           return finishLeagueRead(pending);
@@ -2228,7 +2994,7 @@
               if (window.confirm(uiText("Absagen") + uiText(" für ") + m.game + "?") && decide(data) === "cancel") {
                 for (const control of body.querySelectorAll("button,input,select")) control.disabled = true;
                 body.replaceChildren(actions(routeButton(uiText("Alle Begegnungen"), uiText("Begegnungen"), matches)));
-                request("Decision", [m.id, "cancel"], () => details(m.id));
+                request("Decision", [m.id, "cancel", "paired", account], () => details(m.id));
               }
             }, "danger");
             output.append(cancel);
@@ -2246,6 +3012,7 @@
               details(row.id);
             });
           });
+          offerSeriesPosts(output,m,data,account);
         });
         await finishLeagueRead(pending);
       });
@@ -2255,43 +3022,141 @@
       return panel;
     }
     function networkDetailsButton(m, controls) {
-      if (!openNetwork || !window.BngClientView.canOpenNetwork(m, user)) return;
-      controls.append(button(uiText("Im Netzwerk öffnen"), () => {
-        if (busy || !controls.isConnected) return;
-        // The host can change on another device. Revalidate the selected
-        // game before handing it to the network menu.
-        request("Refresh", [], () => {
-          if (!controls.isConnected || root.hidden) return;
-          if (!openNetwork(m)) notify(uiText("Die Begegnung hat sich geändert. Bitte aktualisiere die Details."), true);
-        });
-      }, ""));
+      stopHost();
+      if (!openNetwork) return;
+      const client = window.BngClientView;
+      const android = m.state === "paired" && m.mode === "bng" && m.role === "guest" &&
+        m.appPaired === true;
+      const account = leagueRevision();
+      const home = () => ownRound({...m,tournament:!!m.tournament},account,true);
+      const available = row => client.canOpenNetwork(row,user);
+      let shown = m, link;
+      const ready = () => !android || available(shown) && available(home());
+      function addLink() {
+        const control = link = button(uiText("Im Netzwerk öffnen"), event => {
+          if (event.detail > 1 || busy || !control.isConnected || root.hidden || document.hidden ||
+              control !== link || !ready() || detailChanged()) return;
+          // The app can start the game during the final Home request.
+          request("Refresh", [], () => {
+            if (root.hidden || document.hidden || !controls.isConnected) return;
+            if (control !== link || !ready() || !openNetwork(m))
+              notify(uiText("Die Begegnung hat sich geändert. Bitte aktualisiere die Details."), true);
+          });
+        }, "");
+        controls.append(control);
+      }
+      if (!android) {
+        if (client.canOpenNetwork(m,user)) addLink();
+        return;
+      }
+      const presence = meta("");
+      presence.setAttribute("role","status");
+      controls.append(presence);
+      let prior = home();
+      if (!m.hostState && !m.hostUntil && prior) shown = prior;
+      syncHost = detail => {
+        clearTimeout(hostTimer);
+        if (!body.contains(controls)) return stopHost();
+        const row = home();
+        if (detail) shown = detail;
+        else if (row && (prior?.hostState !== row.hostState || prior?.hostUntil !== row.hostUntil || prior?.expires !== row.expires)) shown = row;
+        prior = row;
+        // Home and details arrive separately. Never advertise a longer
+        // window than both sources allow for this handoff.
+        const status = row && available(shown) && (!available(row) ||
+          client.hostDeadline(row) < client.hostDeadline(shown)) ? row : shown;
+        const text = client.hostPresence(status) || (status.hostUntil ? uiText("Hoststatus unbekannt") : "");
+        if (presence.textContent !== text) presence.textContent = text;
+        presence.hidden = !text;
+        if (!ready()) {
+          link?.remove();
+          link = undefined;
+        } else if (!link) addLink();
+        // Timers can be suspended in a minimized WebView. Recheck the
+        // absolute deadline on return and again before the handoff.
+        const left = client.hostDeadline(status) - Date.now();
+        if (!document.hidden && !root.hidden && ready() && Number.isFinite(left) && left > 0)
+          hostTimer = setTimeout(checkHost,Math.min(left,2147483647));
+      };
+      checkHost();
     }
-    function details(id, cup) {
+    function details(id, cup, recheck = false, reviewed = null, fromProfile = null) {
       pairing.retire();
-      rpc("match", { id }, (d, assignment) => {
+      const account = leagueRevision();
+      if (reviewed) {
+        // Reuse only this authenticated reply. Opening a detail never
+        // requests a rematch and does not invoke an action on the series.
+        paintMatch({action:"match",match:reviewed.match},null,null);
+        return;
+      }
+      const pending = rpc("match", { id }, (d, assignment) => {
+        if (recheck && (root.hidden || account!==leagueRevision() || d.match?.id!==id)) return;
+        // The profile carries only an identity. Re-read reports, actions and
+        // pairing state under this account even when the game label is reused.
+        if (fromProfile && (root.hidden || !account || account !== fromProfile.account ||
+            account !== leagueRevision() || d.match?.id !== id || d.tournamentId !== fromProfile.tournamentId ||
+            ["game","role","host","opponent","mode","server","room"].some(k => d.match[k] !== fromProfile[k]))) {
+          notify(uiText("Bitte prüfe die Begegnung erneut."), true);
+          body.replaceChildren(button(uiText("Alle Begegnungen"), () => navigate(uiText("Begegnungen"))));
+          return;
+        }
+        paintMatch(d,assignment,cup);
+        if (recheck) body.querySelector(".community-series > button")?.click();
+      });
+      if (recheck) finishLeagueRead(pending);
+      function paintMatch(d, assignment, cup) {
         const m = d.match;
-        if (cup && (!cup.current() || !verifiedCupMatch(d, cup.row, cup.account) || d.tournamentId !== cup.id))
+        if (cup && (!cup.current() || !verifiedCupMatch(d, cup.row, cup.account) || d.tournamentId !== cup.id ||
+            cup.review && (m.winner !== cup.row.winner || m.seconds !== cup.row.seconds || !cupReview(m))))
           return staleCup();
-        let codeButton;
-        const refresh = button(uiText("Aktualisieren"), () => {
+        let codeButton, refreshReview = false;
+        const refresh = reviewed?.refresh ?? button(uiText("Aktualisieren"), () => {
           if (busy || root.hidden || !body.contains(refresh)) return;
-          if (m.state === "reserved" && m.mode === "bng" && !codeButton?.isConnected) {
+          if (refreshReview || m.state === "reserved" && m.mode === "bng" && !codeButton?.isConnected) {
             request("Refresh",[],() => { if (!root.hidden && body.contains(refresh)) details(id,cup); });
           } else details(id,cup);
         });
         const buttons = actions(button(uiText("Alle Begegnungen"), () => navigate(uiText("Begegnungen"))), refresh);
+        if (reviewed) buttons.prepend(reviewed.returnLink);
         const { history, ...source } = origin;
         if (history) buttons.prepend(routeButton(uiText("Zurück zum Verlauf"), uiText("Spieler"), () => profile(history.name, history.page), source));
         if (d.tournamentId) buttons.append(routeButton(uiText("Zum Turnier"), uiText("Turniere"), () => tournament(d.tournamentId),
           { page: d.tournamentId === source.tournamentId ? source.page : 0 }));
-        body.replaceChildren(buttons, heading(m.opponent + uiText(" gegen ") + m.host), meta(place(m) + " · " + m.game),
-          actions(badge(m.state), meta(m.role === "host" ? uiText("Du bist Gastgeber") : uiText("Du bist Gast"))));
+        const state = m.state === "paired" && m.appPaired === true ?
+          node("span","badge badge--live",uiText("Android gekoppelt")) : badge(m.state);
+        let draftChanged = () => false;
+        function players() {
+          if (!account || account !== leagueRevision() || !roundID(id) || m.id !== id ||
+              !leagueName(m.host) || !leagueName(m.opponent) || m.host === m.opponent ||
+              (m.role === "guest" ? m.opponent : m.role === "host" ? m.host : "") !== user) {
+            return heading(m.opponent + uiText(" gegen ") + m.host);
+          }
+          const {game,role,host,opponent,mode,server,room} = m;
+          // Never carry a report, assignment, previous action or Android
+          // code into the public player page. Keep at most one way back.
+          const {matchProfile:previous, ...source} = origin;
+          const link = name => playerButton(name, {matchProfile:{
+            name, id, account, game, role, host, opponent, mode, server, room, tournamentId:d.tournamentId, source
+          }}, true, () => {
+            const live = () => !busy && !pendingReport && !root.hidden && body.contains(buttons) &&
+              account === leagueRevision();
+            return live() && (!draftChanged() || (window.confirm(uiText("Ungespeicherte Änderungen verwerfen?")) && live()));
+          });
+          return node("h3","subhead match-players",link(opponent),uiText(" gegen "),link(host));
+        }
+        body.replaceChildren(buttons, players(), meta(place(m) + " · " + m.game),
+          actions(state,
+            meta(m.role === "host" ? uiText("Du bist Gastgeber") : uiText("Du bist Gast"))));
+        if (m.friendly === true && !m.tournament && !d.tournamentId)
+          body.append(meta(uiText("Freundschaftsspiel ohne Wertung")));
+        if (!assignment && m.id === id) watchDetail("match", d, buttons, paintMatch);
+        else watched = null;
         // The paired Android host always configures BnG on Cups1, even when
         // an older portal offers it a code for a different game mode.
         if (m.id === id && m.state === "reserved" && m.mode === "bng") {
           codeButton = pairing.offer(m, paired => {
             if (!body.contains(refresh)) return;
-            body.replaceChildren(buttons, heading(m.opponent + uiText(" gegen ") + m.host), meta(place(m) + " · " + m.game));
+            body.replaceChildren(buttons, players(), meta(place(m) + " · " + m.game));
             if (!paired) {
               body.append(note(uiText("Die Begegnung hat sich geändert. Bitte aktualisiere die Details.")));
               return;
@@ -2306,12 +3171,21 @@
         } else if (m.state === "reserved" && m.mode === "roper") {
           body.append(note(uiText("Roper wird am PC ausgerichtet. Die Android-App unterstützt die Kopplung nur für BnG.")));
         }
-        if (m.winner) body.append(note(uiText("Gastgeber · ") + winner(m, m.winner) + " · " + m.seconds + " s"));
-        if (m.pcWinner) body.append(note(uiText("Gast · ") + winner(m, m.pcWinner) + " · " + m.pcSeconds + " s"));
-        const comparison = window.BngClientView.compareReports(m);
-        const delta = comparison && meta(comparison);
-        if (delta) body.append(delta);
-        const review = m.id === id ? guestReview?.(m,body,delta) : null;
+        // A rejected decision can return both reports in Home while the
+        // original detail still shows only one. Replace the comparison and
+        // the local result together, without enabling the old decision again.
+        const reports = block("match-review-reports");
+        function showReports(row) {
+          reports.replaceChildren();
+          if (row.winner) reports.append(note(uiText("Gastgeber · ") + winner(row, row.winner) + " · " + row.seconds + " s"));
+          if (row.pcWinner) reports.append(note(uiText("Gast · ") + winner(row, row.pcWinner) + " · " + row.pcSeconds + " s"));
+          const comparison = window.BngClientView.compareReports(row);
+          const delta = comparison && meta(comparison);
+          if (delta) reports.append(delta);
+          return row.id === id ? guestReview?.(row,reports,delta) : null;
+        }
+        if (m.winner || m.pcWinner || m.state === "reported") body.append(reports);
+        const review = showReports(m);
         const delivery = view.reports?.find(r => r.matchId === id);
         if (delivery) body.append(note(window.BngClientView.reportStatus(delivery)));
         if (view.observation?.matchId === id && uiText(view.observation.error) && !delivery)
@@ -2321,21 +3195,74 @@
               x.host === m.host && x.opponent === m.opponent).length === 1)
           body.append(seriesPanel(m, !delivery && !assignment && canInterrupt(m, leagueRevision(), true), d.tournamentId));
         const controls = actions();
+        body.append(controls);
+        // A failed review can still carry a verified new Home. Only trust
+        // the same private round and never rearm a button from the old detail.
+        const guestReport = m.id === id && m.role === "guest" && m.state === "reported";
+        const homeReview = () => {
+          if (m.id !== id || m.role !== "guest" || m.opponent !== user || !m.host ||
+              m.host.toLowerCase() === user.toLowerCase() || !roundID(id)) return null;
+          const row = current()?.matches?.find(x => x.id === id);
+          return row && ownRound({...m, state:row.state, tournament:!!m.tournament, appPaired:!!m.appPaired}, account, true);
+        };
+        function retireReview() {
+          refreshReview = true;
+          watched = null;
+          if (controls.contains(document.activeElement)) refresh.focus();
+          controls.remove();
+        }
+        function showNotice(text) {
+          const label = uiText(text);
+          if (review?.panel?.isConnected && !review.panel.hidden && review.panel.textContent === label)
+            review.panel.remove();
+          const notice = node("p","match-review-notice",label);
+          notice.setAttribute("role","status");
+          if (body.contains(reports)) reports.append(notice);
+          else body.append(notice);
+        }
+        function reviewStatus() {
+          if (!body.contains(buttons) || root.hidden || !account || account !== leagueRevision()) return;
+          const row = homeReview();
+          if (row && row.state !== m.state && ["paired","confirmed","disputed","expired","cancelled"].includes(row.state))
+            state.replaceWith(badge(row.state));
+          if (guestReport && row?.state === "reported" && row.reviewNotice &&
+              window.BngClientView.confirmationReport(row,user)) showReports(row);
+          showNotice(row?.reviewNotice || "Bitte prüfe die Begegnung erneut.");
+        }
+        if (guestReport) {
+          const row = homeReview();
+          if (row?.reviewNotice && !row.actions?.length || ["confirmed","disputed","expired","cancelled"].includes(row?.state)) {
+            retireReview();
+            reviewStatus();
+            return;
+          }
+          if (row?.reviewNotice && row.state === m.state &&
+              ["winner","seconds","pcWinner","pcSeconds"].every(k => (row[k] ?? null) === (m[k] ?? null)))
+            showNotice(row.reviewNotice);
+        } else if (m.role === "guest" && m.state === "paired") {
+          const row = homeReview();
+          if (row?.state === m.state && row.reviewNotice) showNotice(row.reviewNotice);
+        }
         networkDetailsButton(m, controls);
         if (d.canEnd) controls.append(button(uiText("App meldet kein Ende"), () => {
-          if (body.contains(controls) && !root.hidden && !busy &&
+          if (body.contains(controls) && !root.hidden && !busy && !detailChanged() &&
               window.confirm(uiText("Ist die Runde wirklich beendet und hat die Android-App auch nach einigen Minuten kein Ergebnis geliefert?")))
             rpc("end", { id }, () => details(id));
         }));
         if (m.actions.includes("claim-host")) controls.append(button(uiText("Am PC hosten"), () => {
-          if (window.confirm(uiText("Diese Partie am PC übernehmen?"))) request("ClaimHost", [id], () => details(id));
+          if (body.contains(controls) && !detailChanged() && window.confirm(uiText("Diese Partie am PC übernehmen?"))) request("ClaimHost", [id], () => details(id));
         }));
         for (const [action, text] of Object.entries({ confirm: uiText("Ergebnis bestätigen"), dispute: uiText("Widersprechen"), cancel: uiText("Absagen") })) {
-          if (action === "cancel" && m.state === "paired") continue;
+          if (action === "cancel" && (m.state !== "reserved" || m.role !== "guest" || !view.auth?.accountRevision)) continue;
+          if (action !== "cancel" && !guestReport) continue;
           if (!m.actions.includes(action)) continue;
           const report = action === "confirm" && window.BngClientView.confirmationReport(m, user);
           const account = view.auth?.accountRevision;
-          const available = () => !busy && !root.hidden && body.contains(controls) && m.id === id && (action !== "confirm" || report) &&
+          // The detail may lead Home or refer to an older round outside it.
+          // Bind consent to both portal reports actually shown in this view.
+          const shown = {accountRevision:account, game:m.game, winner:m.winner??null, seconds:m.seconds??null,
+            pcWinner:m.pcWinner??null, pcSeconds:m.pcSeconds??null};
+          const available = () => !busy && !root.hidden && body.contains(controls) && !detailChanged() && m.id === id && (action !== "confirm" || report) &&
             view.auth?.signedIn && !view.auth.sessionIssue && view.auth.accountRevision === account;
           const control = button(text, () => {
             if (!available()) return;
@@ -2343,14 +3270,18 @@
             if (local === false) return;
             const question = report ? [window.BngClientView.compareReports(m,local),local?.lines.join("\n"),report,text + "?"].filter(Boolean).join("\n\n") :
               text + uiText(" für ") + m.game + "?";
-            if (window.confirm(question) && available() && (!report || review?.read() === local))
-              request("Decision", [id, action], () => details(id));
+            if (window.confirm(question) && available() && (!report || review?.read() === local)) {
+              retireReview();
+              if (action === "cancel") {
+                pairing.retire();
+                request("Decision", [id, action, "reserved", account], () => details(id), reviewStatus);
+              } else request("ReviewGuest", [id, action, shown], () => details(id), reviewStatus);
+            }
           }, action === "confirm" ? "" : "danger");
           control.disabled = action === "confirm" && !report;
           if (review && action === "confirm") review.confirm = control;
           controls.append(control);
         }
-        body.append(controls);
         function submitReport(action, fields) {
           pendingReport = id;
           rpc(action, { id, ...fields }, () => {
@@ -2375,9 +3306,10 @@
           seconds.type = "number";
           seconds.min = "0";
           seconds.max = "86400";
+          draftChanged = () => body.contains(result) && !!(result.value || seconds.value || seconds.validity.badInput);
           body.append(heading(uiText("Ergebnis manuell melden")), block("fields", label(uiText("Sieger"), result), label(uiText("Spieldauer in Sekunden"), seconds)),
             actions(button(uiText("Ergebnis melden"), () => {
-              if (busy || root.hidden || !body.contains(result)) return;
+              if (busy || root.hidden || !body.contains(result) || detailChanged()) return;
               const duration = seconds.valueAsNumber;
               if (!result.value || !Number.isInteger(duration) || duration < 0 || duration > 86400)
                 return notify(uiText("Wähle das Ergebnis und gib 0 bis 86.400 ganze Sekunden an."), true);
@@ -2385,13 +3317,18 @@
               submitReport("manual", { winner: result.value, seconds: duration });
             }, "")));
         }
-      });
+      }
     }
 
     function staleCup() {
+      watched = null;
       syncRound = undefined;
       notify(uiText("Bitte prüfe die Begegnung erneut."), true);
       body.replaceChildren(button(uiText("Alle Turniere"), () => navigate(uiText("Turniere"))));
+    }
+    function cupReview(m) {
+      return window.BngClientView.matchActions(m).includes("confirm") &&
+        window.BngClientView.confirmationReport(m, user);
     }
     function verifiedCupMatch(data, row, account) {
       const m = data.match;
@@ -2486,27 +3423,54 @@
           !["bng","roper"].includes(t.mode) || !t.server || !t.room) return;
       const own = t.pairs.filter(p => p.matchId && ["reserved","paired","reported"].includes(p.state));
       if (own.length !== 1) return;
-      const p = own[0];
-      if (p.state === "reported") return;
-      const resolve = () => ownCupRow(t, p, account);
-      const link = button(uiText("Eigene Turnierpartie"), () => {
+      const p = own[0], review = p.state === "reported";
+      if (review && p.guest !== user) return;
+      const resolve = () => {
+        const row = ownCupRow(t, p, account);
+        return row && (!review || cupReview(row)) ? row : null;
+      };
+      const link = button(review ? uiText("Ergebnis prüfen") : uiText("Eigene Turnierpartie"), () => {
         if (busy || root.hidden || !body.contains(link) || link.hidden || current()?.busy) return;
         const row = resolve(), visit = navigation();
         if (!row) return staleCup();
         jump(uiText("Begegnungen"), () => details(row.id, {
-          id:t.id, account, row, current:() => !root.hidden && visit === navigation() && resolve()?.game === row.game
+          id:t.id, account, row, review, current:() => {
+            const fresh = resolve();
+            return !root.hidden && visit === navigation() && fresh?.game === row.game &&
+              (!review || fresh.winner === row.winner && fresh.seconds === row.seconds);
+          }
         }), { page, tournamentId:t.id });
       });
       bar.prepend(link);
       return () => { link.hidden = !resolve(); };
     }
 
+    // The store keeps this winner in the draw after annulling an earlier
+    // result. Its reserved marker exceeds the 12-character manual score.
+    function advancedWithoutRating(p) {
+      return p.winner && p.state === "confirmed" && p.score === "administrativ";
+    }
+
+    // An empty matchId is normal for spectators. Only the portal can tell
+    // us that the previous result of a fully seated final was annulled.
+    function annulledFinal(t, p) {
+      return p.annulled === true && t.started && !t.finished && !t.winner &&
+        !p.winner && !p.score && !p.voided && !p.draw && p.seriesState === undefined &&
+        p.matchId === "" && p.state === "" && p.host && p.guest && p.host !== p.guest &&
+        Number.isSafeInteger(p.round) && p.round >= 0 && p.position === 0 &&
+        t.pairs.every(other => other === p || other.round < p.round);
+    }
+
     function cupDecisions(foot, t, p, fromResult) {
-      const account = leagueRevision();
+      // Pin the choice to this rendering. The same two players can have
+      // another cancelled match in the same slot by the time it arrives.
+      const account = leagueRevision(), decisionRef = p.decisionRef;
       if (!account || user !== t.organizer || !t.started || t.finished || t.winner ||
+          (decisionRef !== undefined && !validRef(decisionRef)) ||
           !roundID(t.id) || !Number.isSafeInteger(p.id) || p.id <= 0 ||
           t.pairs.filter(other => other.id === p.id).length !== 1 ||
-          !p.decide || p.winner || p.voided || !p.host || !p.guest || p.host === p.guest ||
+          p.seriesState !== undefined || (p.annulled !== undefined && !annulledFinal(t, p)) ||
+          p.decide !== true || p.winner || p.voided || !p.host || !p.guest || p.host === p.guest ||
           !["", "confirmed", "disputed", "cancelled", "expired"].includes(p.state)) return;
       // An organizer outside the game has no private match ID. A player
       // returning from a draw may resolve only that exact completed match.
@@ -2514,7 +3478,7 @@
       const source = fromResult?.row;
       const ownPair = source && (seated || p.matchId === source.id);
       const authorized = () => {
-        if (account !== leagueRevision() || user !== t.organizer) return false;
+        if (account !== leagueRevision() || user !== t.organizer || p.decisionRef !== decisionRef) return false;
         if (!ownPair) return true;
         const rows = current()?.matches?.filter(m => m.id === source.id);
         return fromResult.currentResult() && seated && p.state === "confirmed" && p.draw === true &&
@@ -2527,13 +3491,13 @@
       const who = select({ "": uiText("Sieger wählen"), guest: p.guest, host: p.host });
       const score = input(12);
       const controls = [label(uiText("Turniersieger der Paarung"), who), label(uiText("Satz (optional)"), score)];
-      const reopen = p.reopen && ["cancelled","expired"].includes(p.state);
+      const reopen = p.reopen === true && (p.annulled === true || ["cancelled","expired"].includes(p.state));
       let sent = false;
       const action = (text, key) => button(text, async event => {
         const visit = navigation(), control = event.currentTarget;
         const winner = who.value, result = score.value;
         const active = () => !sent && !busy && !current()?.busy && !root.hidden && !document.hidden &&
-          body.contains(control) && visit === navigation() && authorized();
+          body.contains(control) && visit === navigation() && authorized() && !detailChanged();
         if (event.detail > 1 || !active()) return;
         const decide = key === "winner";
         if (decide && !["guest","host"].includes(winner)) return;
@@ -2546,7 +3510,8 @@
         sent = true;
         for (const el of controls) el.remove();
         foot.append(note(uiText("Prüfe den Turnierbaum über „Aktualisieren“, bevor du erneut entscheidest.")));
-        await rpc(key, { id:t.id, pair:p.id, accountRevision:account, ...(decide ? { winner, score:result } : {}) }, () => {
+        await rpc(key, { id:t.id, pair:p.id, accountRevision:account,
+          ...(decisionRef ? {decisionRef} : {}), ...(decide ? { winner, score:result } : {}) }, () => {
           if (visit === navigation() && !root.hidden && body.contains(foot) && account === leagueRevision())
             tournament(t.id, fromResult);
         });
@@ -2565,7 +3530,7 @@
     }
     function offerCupRoom(bar, t, id, page) {
       const account = leagueRevision();
-      if (!prepareCupRoom || !account || !roundID(id) || t.id !== id || t.finished !== false || t.winner ||
+      if (!prepareRoomTarget || !account || !roundID(id) || t.id !== id || t.finished !== false || t.winner ||
           !Object.hasOwn(servers, t.server) || !Object.hasOwn(modes, t.mode) ||
           typeof t.name !== "string" || !t.name.trim() ||
           typeof t.room !== "string" || !/^[ -~]{1,19}$/.test(t.room) || t.room.trim() !== t.room) return;
@@ -2576,7 +3541,7 @@
         const route = navigation();
         // Resolve the public destination again. No enrollment, match ID,
         // host claim, lobby enrollment or password is part of this read.
-        const select = prepareCupRoom({id, name, mode, server, room, account, page});
+        const select = prepareRoomTarget({id, name, mode, server, room, account, page});
         if (!select) return notify(uiText("Öffne den Turnierraum nach Abschluss der laufenden Aktion oder Partie. Hebe zuerst eine bestehende Spielauswahl auf."), true);
         rpc("tournament", {id}, ({tournament: fresh}) => {
           if (!active() || route !== navigation()) return;
@@ -2589,22 +3554,215 @@
       bar.append(visit);
       syncCupRoom = () => { visit.hidden = account !== leagueRevision(); };
     }
-    function tournament(id, fromResult, created) {
-      rpc("tournament", { id }, ({ tournament: t }) => {
+    // Only the public projection can open this view. Neither a private match
+    // nor an organizer's decision is evidence of a completed sporting result.
+    function cupGame(t, p) {
+      const s = p?.completedSeries, wins = finishedWins(s);
+      if (!wins || !t.started || !cupLabel(t.cup) || !Object.hasOwn(modes,t.mode) ||
+          s.rated !== t.cup.rated || s.bestOf !== t.cup.bestOf && !(s.rated && s.bestOf === 3) ||
+          p.state !== "confirmed" || p.voided || p.annulled || p.reopen || p.seriesState || advancedWithoutRating(p) ||
+          !leagueName(p.host) || !leagueName(p.guest) || p.host.toLowerCase() === p.guest.toLowerCase() ||
+          !Number.isSafeInteger(p.id) || p.id <= 0 ||
+          t.pairs.some(q => q !== p && (q.id === p.id || q.round === p.round && q.position === p.position))) return;
+      if (wins.host === wins.guest) {
+        // The organizer may have advanced someone after a Bo1 draw. The
+        // manually entered score must never replace the actual round.
+        if (p.draw !== true || (p.winner ? p.decide || ![p.host,p.guest].includes(p.winner) : p.score)) return;
+      } else if (p.draw || p.decide || p.winner !== (wins.host > wins.guest ? p.host : p.guest) ||
+          p.score !== Math.max(wins.host,wins.guest) + ":" + Math.min(wins.host,wins.guest)) return;
+      return {host:p.host, guest:p.guest, hostWins:wins.host, guestWins:wins.guest, draws:wins.draw,
+        rated:s.rated, bestOf:s.bestOf, rounds:s.rounds, seconds:s.seconds, kind:"cup"};
+    }
+
+    function cupSeriesLink(foot, t, p, caption, fromResult, page) {
+      const game = cupGame(t,p);
+      if (!game) return;
+      const {id} = t, target = {id:p.id, round:p.round, position:p.position};
+      const signature = (cup, result) => JSON.stringify([cup.name, cup.organizer, cup.mode, cup.server, cup.room, result]);
+      const expected = signature(t, game);
+      const link = button(uiText("Serie ansehen"), () => {
+        if (busy || root.hidden || document.hidden || !body.contains(link)) return;
+        jump(uiText("Turniere"), openSeries, {page});
+      });
+      link.classList.add("cup-series-link");
+      foot.append(link);
+
+      function openSeries() {
+        const back = routeButton(uiText("Zum Turnierbaum"), uiText("Turniere"), () => {
+          body.append(routeButton(uiText("Alle Turniere"), uiText("Turniere"), () => tournaments(page)));
+          tournament(id, fromResult, null, target);
+        }, {page});
+        back.classList.add("cup-series-back");
+        const bar = actions(back, button(uiText("Aktualisieren"), refresh));
+        const panel = node("section", "cup-series-detail", bar);
+        body.append(panel);
+        function refresh() {
+          if (busy || root.hidden || !body.contains(bar)) return;
+          const visit = navigation();
+          watched = null;
+          panel.replaceChildren(bar);
+          rpc("tournament", {id}, data => {
+            if (root.hidden || navigation() !== visit || !body.contains(bar)) return;
+            if (verify(data)) watchDetail("tournament", data, bar, verify, true);
+          });
+        }
+        function verify(data) {
+          const cup = data?.tournament;
+          const pair = cup?.id === id && Array.isArray(cup.pairs) && cup.pairs.find(q =>
+            q.id === target.id && q.round === target.round && q.position === target.position);
+          const result = pair && cupGame(cup,pair);
+          if (!result || signature(cup,result) !== expected) {
+            watched = null;
+            panel.replaceChildren(bar, note(uiText("Diese Serie ist nicht mehr verfügbar.")));
+            return false;
+          }
+          // Changes elsewhere in the draw must not disturb focus or scroll.
+          if (panel.childElementCount === 1) {
+            panel.append(heading(uiText("Abgeschlossene Serie")), meta([cup.name, modes[cup.mode], caption].join(" · ")));
+            leagueGame(panel, result, false);
+            showLeaguePanel(panel);
+          }
+          return true;
+        }
+        refresh();
+      }
+    }
+
+    // Navigation is local to this particular draw. A name inherited from a bye
+    // never authorizes a private jump or grants a seat in the next match.
+    function cupTree(t, id, person, addFoot, focus) {
+      const pairs = t.pairs.filter(p => Number.isSafeInteger(p.round) && p.round >= 0 &&
+        Number.isSafeInteger(p.position) && p.position >= 0).sort((a,b) => a.round - b.round || a.position - b.position);
+      const final = pairs.at(-1)?.round ?? 0;
+      const titles = [uiText("Finale"), uiText("Halbfinale"), uiText("Viertelfinale"), uiText("Achtelfinale")];
+      const title = r => titles[final - r] || uiText("Runde ") + (r + 1);
+      const label = p => uiText("Paarung ") + (p.position + 1);
+      const stages = node("nav", "cup-stages");
+      stages.setAttribute("aria-label", uiText("Turnierrunden"));
+      stages.tabIndex = -1;
+      const tree = block("bracket" + (final >= 3 ? " bracket--long" : ""));
+      const rounds = new Map();
+      const account = leagueRevision();
+      const candidates = pairs.filter(p => !p.winner && !p.voided && p.guest && p.host && p.guest !== p.host &&
+        (user === p.guest || user === p.host) && roundID(p.matchId));
+      const mine = account && roundID(id) && t.id === id && !t.finished && !t.winner && candidates.length === 1 &&
+        pairs.filter(p => p.matchId === candidates[0].matchId).length === 1 ? candidates[0] : null;
+      function focusTarget(target) {
+        target.focus({preventScroll:true});
+        const card = target.querySelector(":scope > .match__card");
+        (card || target).scrollIntoView({block:card ? "center" : "start", inline:"nearest"});
+      }
+      function jump(text, target, cls) {
+        const b = node("button", cls, text);
+        b.type = "button";
+        b.addEventListener("click", () => {
+          if (b.hidden || root.hidden || !body.contains(b) || !body.contains(target)) return;
+          focusTarget(target);
+        });
+        return b;
+      }
+      function addRound(r) {
+        const h = node("h4", "round__title", title(r));
+        h.tabIndex = -1;
+        h.setAttribute("aria-label", title(r));
+        const list = block("round__list");
+        const section = node("section", "round", h, list);
+        if (final > 0) {
+          stages.append(jump(title(r), h, "cup-stage"));
+          section.append(jump(uiText("Zu den Turnierrunden"), stages, "cup-back"));
+        }
+        tree.append(section);
+        rounds.set(r, {list, entries:new Map()});
+      }
+      let sync;
+      for (const p of pairs) {
+        if (!rounds.has(p.round)) addRound(p.round);
+        const {list, entries} = rounds.get(p.round);
+        const card = block("match__card" + (p.voided ? " is-void" : ""));
+        const group = block("match", card);
+        const index = node("span", "match__index", label(p));
+        group.tabIndex = -1;
+        group.setAttribute("role", "group");
+        group.setAttribute("aria-label", title(p.round) + " · " + label(p));
+        card.append(index);
+        list.append(group);
+        // A duplicated position cannot identify a feeder or a personal target.
+        entries.set(p.position, entries.has(p.position) ? null : {p, group});
+        if (p.voided) {
+          card.append(uiText("Unbesetzter Platz"));
+          continue;
+        }
+        if (p === mine && !pairs.some(other => other !== p && other.round === p.round && other.position === p.position)) {
+          const own = jump(uiText("Deine Paarung") + " · " + title(p.round), group, "btn btn--small");
+          stages.prepend(own);
+          sync = () => {
+            const active = account === leagueRevision();
+            own.hidden = !active;
+            if (!final) stages.hidden = !active;
+            card.classList.toggle("is-mine", active);
+            index.textContent = active ? uiText("Deine Paarung ") + (p.position + 1) : label(p);
+            group.setAttribute("aria-label", title(p.round) + " · " + index.textContent);
+          };
+        }
+        const previous = rounds.get(p.round - 1)?.entries;
+        const feeds = [previous?.get(p.position * 2), previous?.get(p.position * 2 + 1)];
+        const names = [p.guest, p.host].map((name, i) => name || (!feeds[i]?.p.voided && feeds[i]?.p.winner));
+        if (p.winner && !names.some(Boolean)) names[0] = p.winner;
+        for (const [i, name] of names.entries()) {
+          if (name) {
+            const won = name === p.winner;
+            const row = block("match__player" + (won ? " is-winner" : p.winner ? " is-loser" : ""), node("span", "match__name", person(name)));
+            if (won && p.score && !advancedWithoutRating(p)) row.append(node("span", "match__score", p.score));
+            card.append(row);
+          } else {
+            const source = feeds[i];
+            const open = block("match__open", p.winner ? uiText("Freilos") :
+              source?.p.voided ? uiText("Unbesetzter Platz") : uiText("Noch offen"));
+            if (!p.winner && source && !source.p.voided) {
+              const text = uiText("Sieger aus ") + title(source.p.round) + " · " + label(source.p);
+              open.append(node("small", "", jump(text, source.group, "cup-feed")));
+            }
+            card.append(open);
+          }
+        }
+        addFoot(card, p, title(p.round) + " · " + label(p));
+      }
+      if (stages.childElementCount) body.append(stages);
+      body.append(tree);
+      if (focus && !root.hidden) {
+        const entry = rounds.get(focus.round)?.entries.get(focus.position);
+        if (entry?.p.id === focus.id) focusTarget(entry.group);
+      }
+      return sync;
+    }
+
+    function tournament(id, fromResult, created, focus) {
+      rpc("tournament", { id }, paintTournament);
+      function paintTournament(data) {
+        const t = data.tournament;
         if (created && (t?.id !== id || t.organizer !== user || created.accountRevision !== leagueRevision() ||
             ["name","mode","server","room"].some(k => t[k] !== created[k]) ||
             t.cup?.rated !== (created.scoring === "rated") || t.cup?.bestOf !== created.bestOf)) {
           return notify(uiText("Prüfe die Turnierliste, bevor du ein weiteres Turnier anlegst."), true);
         }
-        if (fromResult && (!fromResult.currentResult() || t?.id !== id || !t.started ||
-            ["mode","server","room"].some(key => t[key] !== fromResult.row[key]))) return staleCup();
-        // The bracket may already have replaced a confirmed result. An open
-        // series, however, must lead to exactly its advertised private round.
-        if (fromResult && fromResult.row.state !== "confirmed") {
-          const own = t.pairs?.filter(p => p.matchId && (p.host === user || p.guest === user) &&
-            ["reserved","paired","reported"].includes(p.state));
-          if (own?.length !== 1 || own[0].matchId !== fromResult.row.id ||
-              !ownCupRow(t, own[0], fromResult.account)) return staleCup();
+        if (fromResult) {
+          const {row, account, bracket} = fromResult;
+          if (account !== leagueRevision() || t?.id !== id || !t.started ||
+              ["mode","server","room"].some(key => t[key] !== row[key])) return staleCup();
+          if (!bracket) {
+            // Verify the entry card and its exact private round before granting
+            // the route. The next Home can legitimately change that card.
+            if (!fromResult.currentResult()) return staleCup();
+            if (row.state !== "confirmed") {
+              const own = t.pairs?.filter(p => p.matchId && (p.host === user || p.guest === user) &&
+                ["reserved","paired","reported"].includes(p.state));
+              if (own?.length !== 1 || own[0].matchId !== row.id || !ownCupRow(t, own[0], account))
+                return staleCup();
+            }
+            // Follow this tournament through subsequent rounds. Keep the
+            // original result guard for the organizer's own draw decision.
+            fromResult = {...fromResult, bracket:{name:t.name, organizer:t.organizer}};
+          } else if (bracket.name !== t.name || bracket.organizer !== t.organizer) return staleCup();
         }
         const page = origin.page ?? 0;
         const person = name => playerButton(name, { page, tournamentId: id }, true);
@@ -2615,7 +3773,7 @@
           if (key === "withdraw" && (!user || t.organizer !== user || t.started || t.players.length)) continue;
           const removal = key === "leave" || key === "withdraw";
           bar.append(button(text, () => {
-            if (busy || !bar.isConnected) return;
+            if (busy || !bar.isConnected || detailChanged()) return;
             if (key === "start" && !window.confirm(uiText("Anmeldung schließen und den Turnierbaum auslosen?"))) return;
             if (key === "leave" && !window.confirm(uiText("Vom Turnier abmelden? Ein leeres eigenes Turnier wird entfernt."))) return;
             if (key === "withdraw" && !window.confirm(uiText("Leeres Turnier „") + t.name + uiText("“ endgültig zurückziehen?"))) return;
@@ -2624,57 +3782,47 @@
         }
         body.replaceChildren(bar, heading(t.name), node("span", "meta", place(t) + uiText(" · Ausrichtung durch "), person(t.organizer)),
           block("community-tags", ...t.players.map(name => node("span", "tag", person(name)))));
+        syncRound = undefined;
+        if (t.id === id) watchDetail("tournament", data, bar, paintTournament);
         if (cupLabel(t.cup)) body.querySelector(".community-tags").before(node("strong", "", cupLabel(t.cup)));
         if (t.winner) body.append(node("p", "note", uiText("Turniersieg für "), person(t.winner)));
+        if (t.started && t.players.length > 8) {
+          const tags = body.querySelector(".community-tags");
+          const roster = node("details", "cup-roster", node("summary", "", uiText("Teilnehmer") + " · " + t.players.length));
+          tags.replaceWith(roster);
+          roster.append(tags);
+        }
         if (!t.started) return body.append(note(uiText("Anmeldung offen. Das Turnier benötigt mindestens zwei Spieler.")));
         const updates = [offerCupMatch(bar, t, page)];
         syncRound = () => { for (const update of updates) update?.(); };
-        const rounds = [];
-        // Names from predecessor pairs are for display only. Actions still require the
-        // server's match ID and permissions, never an inferred role.
-        const winners = [];
-        for (const p of t.pairs) (winners[p.round] ??= [])[p.position] = p.winner;
-        const final = Math.max(0, ...t.pairs.map(p => p.round));
-        const tree = block("bracket" + (final >= 3 ? " bracket--long" : ""));
-        for (const p of t.pairs) {
-          if (!rounds[p.round]) {
-            rounds[p.round] = block("round__list");
-            const title = [uiText("Finale"), uiText("Halbfinale"), uiText("Viertelfinale"), uiText("Achtelfinale")][final - p.round] || (uiText("Runde ") + (p.round + 1));
-            tree.append(block("round", node("h4", "round__title", title), rounds[p.round]));
-          }
-          const card = block("match__card" + (p.voided ? " is-void" : ""));
-          rounds[p.round].append(block("match", card));
-          if (p.voided) continue;
-          const names = [p.guest, p.host].map((name, index) =>
-            name || winners[p.round - 1]?.[p.position * 2 + index]);
-          if (p.winner && !names.some(Boolean)) names[0] = p.winner;
-          for (const [index, name] of names.entries()) {
-            if (name) {
-              const won = name === p.winner;
-              const row = block("match__player" + (won ? " is-winner" : p.winner ? " is-loser" : ""), node("span", "match__name", person(name)));
-              if (won && p.score) row.append(node("span", "match__score", p.score));
-              card.append(row);
-            } else {
-              card.append(block("match__open", p.winner ? uiText("Freilos") : uiText("Offen · Sieger aus Paarung ") + (p.position * 2 + index + 1)));
-            }
-          }
+        updates.push(cupTree(t, id, person, (card, p, caption) => {
           const foot = block("match__foot");
-          if (p.state) foot.append(badge(p.state));
+          if (advancedWithoutRating(p)) foot.append(node("span", "badge badge--decided", uiText("Weiter ohne Wertung")));
+          else if (p.state) foot.append(badge(p.state));
+          // A cancelled round can still belong to an ongoing series. Normal
+          // play keeps its own status and needs no extra management notice.
+          if (p.seriesState === "review") foot.append(meta(uiText("Serie in Prüfung")));
+          else if (p.seriesState === "open") {
+            if (!["reserved","paired","reported"].includes(p.state)) foot.append(meta(uiText("Serie noch offen")));
+          } else if (annulledFinal(t, p)) foot.append(meta(uiText("Das Finalergebnis wurde aufgehoben.")));
           // Older portals only expose the draw while the bracket is unresolved.
-          if (p.state === "confirmed" && (p.draw || !p.winner))
+          else if (p.state === "confirmed" && (p.draw || !p.winner))
             foot.append(badge("draw"), meta(p.winner ? uiText("Von der Turnierleitung entschieden") : uiText("Entscheidung der Turnierleitung offen")));
-          if (p.matchId) foot.append(matchButton(p.matchId, { page, tournamentId: id }));
-          if (p.matchId) updates.push(cupScore(foot, t, p));
-          if (p.decide) updates.push(cupDecisions(foot, t, p, fromResult));
+          if (p.completedSeries && t.id === id && roundID(id)) cupSeriesLink(foot, t, p, caption, fromResult, page);
+          if (p.matchId && user && (p.guest === user || p.host === user)) {
+            foot.append(matchButton(p.matchId, { page, tournamentId: id }));
+            updates.push(cupScore(foot, t, p));
+          }
+          if (t.id === id && p.decide) updates.push(cupDecisions(foot, t, p, fromResult));
           if (foot.childElementCount) card.append(foot);
-        }
-        body.append(tree);
+        }, focus));
+        focus = undefined;
         syncRound();
-      });
+      }
     }
 
     function organizerForm(setup, entry) {
-      const name = input(40), room = input(19, "JaJoBeJa BnG"), mode = select(modes), server = select(servers);
+      const name = input(40), room = input(19, "JaJoBeJa"), mode = select(modes), server = select(servers);
       const account = view.auth?.accountRevision;
       // The public bracket and a previous player's organizer status confer
       // no permissions. Only the current authenticated list offers formats.
@@ -2837,18 +3985,73 @@
       });
     }
 
-    function rooms() {
+    // Watchdog observations contain no offer ID. A name and a lock icon
+    // can guide the player to a live offer, never authorize a join.
+    function offerChatRoom(title, r, rows) {
+      if (!prepareRoomTarget || r.online !== true || !Object.hasOwn(servers, r.server) ||
+          typeof r.room !== "string" || !/^[ -~]{1,19}$/.test(r.room) || r.room !== r.room.trim() ||
+          rows.filter(other => other.server === r.server &&
+            other.room?.toLowerCase() === r.room.toLowerCase()).length !== 1) return;
+      const {server, room} = r, account = view.auth?.accountRevision, portal = view.auth?.portal;
+      const current = () => Number.isSafeInteger(r.observed) && r.observed > 0 &&
+        r.observed <= Date.now() + 5000 && Date.now() - r.observed < 100000;
+      if (!current()) { title.append(meta(uiText("Keine aktuellen Daten."))); return; }
+      function shortcut(visit, game) {
+        visit.addEventListener("click", event => {
+          if (busy || event.detail > 1 || root.hidden || document.hidden || !body.contains(visit) ||
+              account !== view.auth?.accountRevision || portal !== view.auth?.portal) return;
+          if (!current()) return notify(uiText("Die Ansicht hat sich geändert. Bitte aktualisieren."), true);
+          const select = prepareRoomTarget({preview:true, server, room, account, portal, game});
+          if (!select?.()) notify(uiText("Beende zuerst die laufende Aktion oder Partie und hebe eine bestehende Auswahl auf."), true);
+        });
+        visit.dataset.destination = chatDestination(server, room, game);
+        visit.setAttribute("aria-description", [servers[server], room,
+          game && (game.protected ? uiText("Passwort") : uiText("Offen"))].filter(Boolean).join(" · "));
+        return visit;
+      }
+      const visit = node("button", "btn btn--small btn--secondary", uiText("Im Netzwerk öffnen"));
+      visit.type = "button";
+      title.append(shortcut(visit));
+      return (game, cls) => {
+        const {name, protected:locked} = game;
+        if (typeof name !== "string" || !name || name.length > 19 || name.trim() !== name ||
+            /[\x00-\x1f\x7f-\x9f]/.test(name) || typeof locked !== "boolean" ||
+            r.games.filter(other => other.name?.toLowerCase() === name.toLowerCase()).length !== 1) return;
+        const find = node("button", cls + " chat-game", node("span", "", name), node("i", "chat-game-search"));
+        find.type = "button";
+        find.title = uiText("Partie im Netzwerk finden") + " · " + name;
+        find.setAttribute("aria-label", find.title);
+        return shortcut(find, {name, protected:locked});
+      };
+    }
+
+    function chatDestination(server, room, game) {
+      return JSON.stringify([server, room, game?.name, game?.protected]);
+    }
+
+    function focusChatRoom(target) {
+      const targets = [...body.querySelectorAll("button[data-destination]")];
+      const find = game => targets.find(b => b.dataset.destination === chatDestination(target.server, target.room, game));
+      (find(target.game) || find())?.focus();
+    }
+
+    function rooms(target) {
       rpc("rooms", {}, d => {
         body.replaceChildren(actions(button(uiText("Aktualisieren"), rooms)),
           meta(uiText("Vorschau der vom Portal beobachteten Räume. Der Versand erfolgt über den Watchdog.")));
         if (!d.rooms?.length) body.append(note(uiText("Derzeit liegen keine Raumdaten vor.")));
         for (const r of d.rooms || []) {
-          const box = block("room", heading(servers[r.server] + " · " + r.room),
+          const title = block("community-title", heading(servers[r.server] + " · " + r.room));
+          const box = block("room", title,
             meta(r.observed ? uiText("Zuletzt beobachtet ") + time(r.observed) : uiText("Stand unbekannt")));
           body.append(box);
           if (!r.online) { box.append(note(uiText("Keine aktuellen Daten."))); continue; }
           if (r.players >= 0) box.append(meta(" · " + uiCount(r.players, "Spieler")));
-          box.append(block("community-tags", ...r.games.map(g => node("span", "tag" + (g.protected ? " tag--lock" : ""), g.name))));
+          const find = offerChatRoom(title, r, d.rooms);
+          box.append(block("community-tags", ...r.games.map(g => {
+            const cls = "tag" + (g.protected ? " tag--lock" : "");
+            return find?.(g, cls) || node("span", cls, g.name);
+          })));
           const list = node("ol", "chat__list");
           for (const line of r.chat) {
             const own = user && user === line.name;
@@ -2878,6 +4081,7 @@
             box.append(actions(label(uiText("Nachricht an ") + r.room, field), button(uiText("Senden"), send, "")));
           }
         }
+        if (target?.preview && !root.hidden) focusChatRoom(target);
       });
     }
 
@@ -2887,12 +4091,14 @@
       deferred = null;
       next();
     }
-    function open(name, fn) {
+    function open(name, fn, current) {
       if (supported === false) return notify(name === uiText("Begegnungen") || name === uiText("Turniere")
         ? uiText("Wähle unter Begegnungen bei dieser Partie „Im Browser öffnen“.")
         : name === uiText("Konto") ? uiText("Erstelle dein Konto im Webportal. Melde dich danach unter Konto mit deinem Zugangscode an.")
         : uiText("Öffne das Spielerprofil im Webportal."));
-      deferred = () => jump(name, fn);
+      deferred = () => {
+        if (!current || current()) jump(name, fn);
+      };
       if (supported === undefined && !busy) probe();
       else resume();
     }
@@ -2920,8 +4126,14 @@
     probe();
     return {
       update,
+      detailPoll,
       androidCodeVisible: pairing.visible,
       syncCupRoom: () => syncCupRoom?.(),
+      returnToChat(target) {
+        // Keep the conversation and its unsent draft when returning directly.
+        if (section === uiText("Portalchat")) focusChatRoom(target);
+        else open(uiText("Portalchat"), () => rooms(target));
+      },
       fromRoom: (id, page) => open(uiText("Turniere"), () => {
         origin = {page};
         tournament(id);
@@ -2934,6 +4146,13 @@
       },
       account: () => open(uiText("Konto"), account),
       profile: name => open(uiText("Spieler"), () => profile(name)),
+      duelProfile(name, mode, current, id) {
+        if (!current() || !leagueName(name) || !["bng","roper"].includes(mode)) return;
+        open(uiText("Spieler"), () => {
+          origin = {mode};
+          profile(name, 0, {id, current});
+        }, current);
+      },
       tournament: (row, account, active, expectedId) =>
         open(uiText("Turniere"), () => resultTournament(row, account, active, expectedId)),
       match: id => open(uiText("Begegnungen"), () => details(id))

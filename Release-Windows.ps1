@@ -6,8 +6,8 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$Commit
 )
 $ErrorActionPreference = 'Stop'
-$base = 'BnG-Community-Pilot-0.2.47-P3-windows-x64'
-$tag = 'v0.2.47-community.pilot.3'
+$base = 'BnG-Community-Pilot-0.2.85-P4-windows-x64'
+$tag = 'v0.2.85-community.pilot.4'
 $utf = [Text.UTF8Encoding]::new($false)
 if (Test-Path -LiteralPath $Destination) { throw 'Choose a new output directory.' }
 $root = (New-Item -ItemType Directory -Path $Destination).FullName
@@ -32,7 +32,7 @@ foreach ($file in 'README.md','LICENSE','THIRD-PARTY-NOTICES.txt','SECURITY.md',
 foreach ($file in 'OFL-Bangers.txt','OFL-Nunito.txt','METADATA-Bangers.txt','METADATA-Nunito.txt') {
     Copy-Item -LiteralPath "$work/pc-helper/desktop/frontend/dist/assets/$file" -Destination $stage
 }
-[IO.File]::WriteAllText("$stage/SOURCE.txt","BnG Community · Pilot 0.2.47 · P3`n$tag`nhttps://github.com/janoschumacher-arch/bng-community-pilot/tree/$Commit`nEmbedded bng-pregame.exe SHA-256 $($build.HelperSHA256)`n",$utf)
+[IO.File]::WriteAllText("$stage/SOURCE.txt","BnG Community · Pilot 0.2.85 · P4`n$tag`nhttps://github.com/janoschumacher-arch/bng-community-pilot/tree/$Commit`nEmbedded bng-pregame.exe SHA-256 $($build.HelperSHA256)`n",$utf)
 function Write-CommunityShortcut([string]$Destination,[string]$Executable) {
     # MS-SHLLINK. Explorer needs an IDList before it tries the relative
     # name. Use a non-creatable placeholder and no local file identities,
@@ -75,7 +75,7 @@ function Write-CommunityShortcut([string]$Destination,[string]$Executable) {
         $stream.Write([int]0)
     } finally { $stream.Dispose() }
 }
-Write-CommunityShortcut "$stage/Play BnG Community Pilot 0.2.47 P3.lnk" $exe
+Write-CommunityShortcut "$stage/Play BnG Community Pilot 0.2.85 P4.lnk" $exe
 function Get-PackageNames {
     [string[]]$names = Get-ChildItem -LiteralPath $stage -File -Recurse | ForEach-Object { [IO.Path]::GetRelativePath($stage,$_.FullName).Replace('\','/') }
     [Array]::Sort($names,[StringComparer]::Ordinal)

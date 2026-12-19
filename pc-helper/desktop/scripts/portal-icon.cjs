@@ -14,7 +14,7 @@ fs.mkdirSync(windows,{recursive:true});
 const info={
  FileVersion:"{{.Info.ProductVersion}}",ProductVersion:"{{.Info.ProductVersion}}",
  CompanyName:"{{.Info.CompanyName}}",ProductName:"{{.Info.ProductName}}",
- FileDescription:"{{.Info.Comments}}",OriginalFilename:"BnG-Community-Pilot-0.2.47-P3.exe"
+ FileDescription:"{{.Info.Comments}}",OriginalFilename:"BnG-Community-Pilot-0.2.85-P4.exe"
 };
 fs.writeFileSync(path.join(windows,"info.json"),JSON.stringify({
  fixed:{file_version:info.FileVersion,product_version:info.ProductVersion,flags:"Prerelease"},

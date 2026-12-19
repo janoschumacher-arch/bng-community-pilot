@@ -360,6 +360,20 @@ func (c *Client) Presence(ctx context.Context, token, matchID, state string) (Re
 
 // Decision confirms, disputes or cancels a match as its guest.
 func (c *Client) Decision(ctx context.Context, token, matchID, action string) (Receipt, error) {
+	return c.sendDecision(ctx, token, matchID, action, "")
+}
+
+// DecisionChecked sends one decision conditional on the portal's current
+// match reference. A server without this operation will reject "checked".
+// A failed check or an uncertain receipt never triggers a legacy POST.
+func (c *Client) DecisionChecked(ctx context.Context, token, matchID, action, ref string) (Receipt, error) {
+	if token == "" || strings.ContainsAny(token, " \r\n\t") || !gameRef.MatchString(ref) {
+		return Receipt{}, c.protocol("ungültige Angaben zur Gastentscheidung")
+	}
+	return c.sendDecision(ctx, token, matchID, action, ref)
+}
+
+func (c *Client) sendDecision(ctx context.Context, token, matchID, action, ref string) (Receipt, error) {
 	status := map[string]string{
 		DecisionConfirm: "confirmed",
 		DecisionDispute: "disputed",
@@ -374,9 +388,25 @@ func (c *Client) Decision(ctx context.Context, token, matchID, action string) (R
 	}
 	receipt := Receipt{}
 	payload := struct {
-		Action string `json:"action"`
+		Action   string `json:"action"`
+		Decision string `json:"decision,omitempty"`
+		Ref      string `json:"ref,omitempty"`
 	}{Action: action}
+	if ref != "" {
+		payload.Action, payload.Decision, payload.Ref = "checked", action, ref
+	}
 	if err := c.call(ctx, http.MethodPost, path, token, payload, &receipt); err != nil {
+		if ref != "" {
+			// A server error can echo the request. Keep the status and
+			// retry metadata but never return its text to the caller.
+			var api *APIError
+			if errors.As(err, &api) {
+				return Receipt{}, &APIError{Status: api.Status, Retryable: api.Retryable, RetryAfter: api.RetryAfter}
+			}
+			if errors.Is(err, ErrNetwork) {
+				return Receipt{}, ErrNetwork
+			}
+		}
 		return Receipt{}, err
 	}
 	if receipt.Status != status {

@@ -20,6 +20,17 @@ room chat. DirectPlay and Worm2NAT exchange connection and game data with the
 selected relay and peers. The operators of those services control their
 processing and retention. Keep private codes out of messages.
 
+Choosing **I’m ready** publishes your player name, selected rule names and
+meeting place for up to 15 minutes. The client keeps the key for updating
+or withdrawing that listing in memory. If the portal cannot be reached,
+the listing may remain visible until it expires. A separate opponent
+request is public once you choose **Post or renew request**.
+
+Your profile preview stays on this PC. Review the public sections for
+both BnG and Roper before saving. Restoring a hidden section can make
+earlier posts visible again. An unrated friendly still creates a match
+record for the players. Treat the Android pairing code as private.
+
 The local profile holds settings, WebView2 browser data, protected sign-in
 data, library contents and pending match reports. A round uses a private
 copy of selected files from your own game installation. The client reads

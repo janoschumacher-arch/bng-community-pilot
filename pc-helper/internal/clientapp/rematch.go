@@ -36,14 +36,36 @@ type rematchGuard struct {
 	recovered string // unique match seen without an authoritative receipt
 	manual    bool   // no unique ID before an ambiguous lookup
 	blocked   bool   // conflicting IDs, invalid receipt or stale open match
+	friendly  bool   // a source explicitly marked unrated cannot become a regular rematch
 }
 
 var errNoRematch = errors.New("Nur bestätigte Ligapartien erlauben eine direkte Revanche. Eine Turnierneuansetzung verwaltet die Turnierleitung.")
 var errNoLinkedRematch = errors.New("Dieses Portal unterstützt keine verknüpfte Liga-Revanche.")
+var errFriendlyRematch = errors.New("Wähle für ein weiteres Freundschaftsspiel die Einladung ohne Wertung.")
 
 type linkedRematchAPI interface {
 	openSeriesAPI
 	LinkedRematchChecked(context.Context, string, portal.Match, int, func(series, last string) bool) (portal.MatchCreated, error)
+}
+
+// An older Home can omit the flag, and an already selected source can
+// leave the recent list. Retain positive evidence across both reads and
+// both aliases of a linked series. Never replace an existing receipt.
+// Like bindRematch, this requires the foreground command semaphore.
+func (c *Controller) rememberFriendlySources(prefix string) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for _, m := range c.matches {
+		if !m.Friendly || m.State != "confirmed" || !c.verifiedMatches[m.ID] {
+			continue
+		}
+		key := prefix + m.ID
+		if c.rematches[key] == nil {
+			c.rematches[key] = &rematchGuard{}
+		}
+		c.rematches[key].friendly = true
+		c.rematches[key].blocked = true
+	}
 }
 
 // A series may be selected via its first or deciding round. Bind both
@@ -61,7 +83,12 @@ func (c *Controller) bindRematch(g *rematchGuard, prefix, selected, series, last
 	if selected == series {
 		other = last
 	}
-	if c.rematches[prefix+other] != nil {
+	if prior := c.rematches[prefix+other]; prior != nil {
+		if prior.friendly {
+			// The adapter has established that these are the two ends
+			// of the same series. Keep both out of the ordinary path.
+			g.friendly, g.blocked = true, true
+		}
 		return false
 	}
 	g.alias = prefix + other
@@ -100,6 +127,9 @@ func findRematches(home portal.Home, oldID string, now time.Time, guard *rematch
 	} else {
 		if old.State != "confirmed" || old.Tournament {
 			return rematchSource{}, nil, errNoRematch
+		}
+		if old.Friendly {
+			return rematchSource{}, nil, errFriendlyRematch
 		}
 		other := old.Host
 		if old.Role == portal.RoleHost {
@@ -174,6 +204,19 @@ func (c *Controller) rematch(oldID string, bestOf int, accountRevision uint64) S
 	if now == nil {
 		now = time.Now
 	}
+	prefix := strings.ToLower(stored.Player) + "/"
+	key := prefix + oldID
+	if c.rematches == nil {
+		c.rematches = make(map[string]*rematchGuard)
+	}
+	c.rememberFriendlySources(prefix)
+	guard := c.rematches[key]
+	if guard != nil && guard.friendly {
+		return c.finish("Keine neue Einladung.", errFriendlyRematch.Error())
+	}
+	if guard != nil && (guard.bestOf != bestOf || guard.alias == key) {
+		return c.finish("Keine weitere Einladung.", "Prüfe zuerst die bereits gewählte Revanche unter „Begegnungen“.")
+	}
 	var original portal.Match
 	refresh := func(prior *rematchGuard) (rematchSource, []portal.Match, error) {
 		if !active() {
@@ -188,8 +231,12 @@ func (c *Controller) rematch(oldID string, bestOf int, accountRevision uint64) S
 				return
 			}
 			source, found, invalid = findRematches(h, oldID, now(), prior)
-			if invalid == nil || invalid == errNoRematch {
+			if invalid == nil || invalid == errNoRematch || invalid == errFriendlyRematch {
 				c.setHome(stored, h, restored)
+				c.rememberFriendlySources(prefix)
+				if invalid == nil && guard != nil && guard.friendly {
+					invalid = errFriendlyRematch
+				}
 			}
 		})
 		if err != nil {
@@ -210,15 +257,6 @@ func (c *Controller) rematch(oldID string, bestOf int, accountRevision uint64) S
 		}
 		return source, found, invalid
 	}
-	prefix := strings.ToLower(stored.Player) + "/"
-	key := prefix + oldID
-	if c.rematches == nil {
-		c.rematches = make(map[string]*rematchGuard)
-	}
-	guard := c.rematches[key]
-	if guard != nil && (guard.bestOf != bestOf || guard.alias == key) {
-		return c.finish("Keine weitere Einladung.", "Prüfe zuerst die bereits gewählte Revanche unter „Begegnungen“.")
-	}
 	prior := guard
 	tag := invitationSession(stored.Token)
 	if guard != nil && guard.tag != tag {
@@ -230,7 +268,7 @@ func (c *Controller) rematch(oldID string, bestOf int, accountRevision uint64) S
 	if unauthorized(err) && active() {
 		return c.finishExpired("Die Portalsitzung ist abgelaufen. Bitte melde dich erneut an.")
 	}
-	if err == errNoRematch {
+	if err == errNoRematch || err == errFriendlyRematch {
 		return c.finish("Keine neue Einladung.", err.Error())
 	}
 	if errors.Is(err, portal.ErrProtocol) {
@@ -286,6 +324,9 @@ func (c *Controller) rematch(oldID string, bestOf int, accountRevision uint64) S
 				return active() && c.bindRematch(guard, prefix, oldID, series, last)
 			})
 			cancel()
+			if guard.friendly {
+				return c.finish("Keine neue Einladung.", errFriendlyRematch.Error())
+			}
 			if created.ID == "" && errors.Is(createErr, portal.ErrLinkedRematchNotSent) {
 				c.forgetRematch(key, guard)
 				if unauthorized(createErr) && active() {
@@ -330,6 +371,9 @@ func (c *Controller) rematch(oldID string, bestOf int, accountRevision uint64) S
 		if unauthorized(err) && active() {
 			return c.finishExpired("Die Portalsitzung ist abgelaufen. Bitte melde dich erneut an.")
 		}
+		if err == errFriendlyRematch {
+			return c.finish("Keine neue Einladung.", errFriendlyRematch.Error())
+		}
 		if err != nil {
 			return c.finish("Einladung ungeklärt.", "Aktualisiere deine Begegnungen. Die Einladung wird nicht automatisch wiederholt.")
 		}
@@ -350,6 +394,15 @@ func (c *Controller) rematch(oldID string, bestOf int, accountRevision uint64) S
 		// Only the linked receipt identifies the requested series. A
 		// concurrent invitation in the opposite direction is independent.
 		if linked && guard.receipt != "" && m.ID != guard.receipt {
+			continue
+		}
+		// A friendly is a real open reservation and prevents a duplicate
+		// POST. Never offer it as the result of a regular invitation.
+		if m.Friendly {
+			if m.ID == guard.recovered || m.ID == guard.receipt {
+				guard.blocked = true
+				return c.finish("Einladung ungeklärt.", checkRematch)
+			}
 			continue
 		}
 		if guard.posted && m.Role == portal.RoleGuest {

@@ -113,7 +113,7 @@ func TestFreeDuelDetailsAreLocalAndBoundToLaunch(t *testing.T) {
 	}
 	r = freeDuel()
 	r.MatchID = "ranked"
-	r.describeDuel(w2file.Decision{Report: &w2file.Report{}, WinnerController: 1})
+	r.describeDuel(w2file.Decision{Report: &w2file.Report{}, WinnerController: 1}, nil, nil)
 	if len(r.Teams) != 0 || r.WinningTeam != "" {
 		t.Fatal("extra free details for ranked game")
 	}

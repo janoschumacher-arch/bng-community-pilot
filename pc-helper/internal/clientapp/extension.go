@@ -19,11 +19,12 @@ type communityAPI interface {
 // CommunityReply goes only to the initiating call, never to client:snapshot.
 // The two explicit code requests have no background or automatic equivalent.
 type CommunityReply struct {
-	Avatar     *portal.Avatar           `json:"avatar,omitempty"`
-	Assignment *portal.ReportAssignment `json:"assignment,omitempty"`
-	Data       portal.CommunityData     `json:"data"`
-	Error      string                   `json:"error"`
-	Message    string                   `json:"message"`
+	PostsChanged bool                     `json:"postsChanged,omitempty"`
+	Avatar       *portal.Avatar           `json:"avatar,omitempty"`
+	Assignment   *portal.ReportAssignment `json:"assignment,omitempty"`
+	Data         portal.CommunityData     `json:"data"`
+	Error        string                   `json:"error"`
+	Message      string                   `json:"message"`
 }
 
 func communityError(action string, err error) string {
@@ -44,7 +45,7 @@ func communityError(action string, err error) string {
 			switch action {
 			case "profile":
 				return "Dieses Spielerprofil wurde nicht gefunden."
-			case "match", "pair-code", "tournament", "league-game":
+			case "match", "pair-code", "tournament", "league-game", "league-game-match", "league-game-report", "league-round-report":
 				return "Der Eintrag ist nicht mehr verfügbar."
 			default:
 				return "Das Portal bietet diese Funktion noch nicht an."
@@ -65,6 +66,15 @@ func communityError(action string, err error) string {
 
 func (c *Controller) Community(req portal.CommunityRequest) CommunityReply {
 	// Specialized actions below do not all use CommunityRequest.Valid.
+	if req.DecisionRef != "" && req.Action != "winner" && req.Action != "reopen" {
+		return CommunityReply{Error: "Diese Auswahl gehört zu einer anderen Ansicht."}
+	}
+	if req.Design != nil && req.Action != "league-save" {
+		return CommunityReply{Error: "Diese Auswahl gehört zu einer anderen Ansicht."}
+	}
+	if req.Rivals && !req.AllowsRivals() {
+		return CommunityReply{Error: "Diese Auswahl gehört zu einer anderen Ansicht."}
+	}
 	if req.Action != "create-cup" && (req.Scoring != "" || req.BestOf != 0) {
 		return CommunityReply{Error: "Überprüfe Namen, Zeichensatz und Eingaben."}
 	}
@@ -72,6 +82,17 @@ func (c *Controller) Community(req portal.CommunityRequest) CommunityReply {
 		return CommunityReply{Error: "Termine können nur in der eigenen Titelpaarung vorgeschlagen werden."}
 	}
 	switch req.Action {
+	case "league-nominate":
+		return c.nominateLeagueHonor(req)
+	case "league-posts", "league-game-report", "league-round-report",
+		"league-add-gallery", "league-add-favorite", "league-add-report",
+		"league-edit-gallery", "league-edit-favorite", "league-edit-report",
+		"league-delete-gallery", "league-delete-favorite", "league-delete-report":
+		return c.manageLeaguePosts(req)
+	case "league-editor", "league-save":
+		return c.designLeagueProfile(req)
+	case "league-guest", "league-guest-edit", "league-guest-delete":
+		return c.writeLeagueGuest(req)
 	case "cup-series":
 		return c.roundSeries(req)
 	case "network-report":
@@ -88,7 +109,7 @@ func (c *Controller) Community(req portal.CommunityRequest) CommunityReply {
 	if req.Action == "league-goal" || titleChoice(req.Action) != "" || scheduleAction(req.Action) != "" {
 		return c.changePersonalLeague(req)
 	}
-	if req.Action == "league-game" || req.Action == "league-title-result" {
+	if req.Action == "league-game" || req.Action == "league-game-match" || req.Action == "league-title-result" {
 		return c.readLeague(req)
 	}
 	if req.Ref != "" {
@@ -116,7 +137,7 @@ func (c *Controller) Community(req portal.CommunityRequest) CommunityReply {
 		}
 	}
 	if req.Action == "winner" || req.Action == "reopen" {
-		want := portal.CommunityRequest{Action: req.Action, ID: req.ID, Pair: req.Pair}
+		want := portal.CommunityRequest{Action: req.Action, ID: req.ID, Pair: req.Pair, DecisionRef: req.DecisionRef}
 		if req.Action == "winner" {
 			want.Winner, want.Score = req.Winner, req.Score
 		}
@@ -153,7 +174,7 @@ func (c *Controller) Community(req portal.CommunityRequest) CommunityReply {
 	// Only a request carrying this session can establish that it expired.
 	// Public profiles, for example, do use the token when signed in.
 	token := stored.Token
-	if req.Action == "tournaments" && signedIn {
+	if (req.Action == "tournaments" || req.Action == "tournament") && signedIn {
 		bracketRevision = c.Snapshot().Auth.AccountRevision
 	}
 	if req.Action == "ladder" || req.Action == "capabilities" {
@@ -169,9 +190,10 @@ func (c *Controller) Community(req portal.CommunityRequest) CommunityReply {
 	default:
 		data, err = api.Community(c.ctx, token, req)
 	}
-	// Never return organizer permissions or a late creation receipt to a
-	// different login, even if the player name is unchanged.
-	if req.Action == "create-cup" || data.CupSetup != nil {
+	// The initial bracket and its edits must stay with the same login,
+	// even when the next account has the same player name.
+	if req.Action == "create-cup" || data.CupSetup != nil || req.Action == "winner" ||
+		req.Action == "reopen" || req.Action == "tournament" && signedIn {
 		if !signedIn || !c.activeAccountRevision(stored, bracketRevision) ||
 			restored && c.Snapshot().Auth.SessionIssue != "" ||
 			data.CupSetup != nil && (req.Action != "tournaments" || data.CupSetup.Player != stored.Player) {
@@ -188,6 +210,9 @@ func (c *Controller) Community(req portal.CommunityRequest) CommunityReply {
 			return CommunityReply{Error: s.Error}
 		}
 		return fail(communityError(req.Action, err))
+	}
+	if req.Action == "tournament" {
+		restrictPairings(data.Tournament, stored.Player)
 	}
 	message := "Portal aktualisiert."
 	switch req.Action {
@@ -218,6 +243,7 @@ func (c *Controller) Community(req portal.CommunityRequest) CommunityReply {
 	}
 	reply := CommunityReply{Data: data, Message: message}
 	if req.Action == "match" {
+		c.rememberGuestRef(stored, data.Match)
 		c.runtime.mu.Lock()
 		active := c.reportBlockedLocked(req.ID)
 		c.runtime.mu.Unlock()

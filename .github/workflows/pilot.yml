@@ -54,7 +54,7 @@ jobs:
           if (!$result.SHA256) { throw 'No release output' }
           $result | ConvertTo-Json | Set-Content "$env:RUNNER_TEMP/pilot/build.json"
           "zip=$($result.ZIP)" >> $env:GITHUB_OUTPUT
-          "exe=$env:RUNNER_TEMP/pilot/package/BnG-Community-Pilot-0.2.47-P3.exe" >> $env:GITHUB_OUTPUT
+          "exe=$env:RUNNER_TEMP/pilot/package/BnG-Community-Pilot-0.2.85-P4.exe" >> $env:GITHUB_OUTPUT
           "helper=$env:RUNNER_TEMP/pilot/source/pc-helper/internal/dptransport/helper/bng-pregame.exe" >> $env:GITHUB_OUTPUT
           "helper_hash=$($result.HelperSHA256)" >> $env:GITHUB_OUTPUT
       - name: Run local Windows checks
@@ -95,7 +95,7 @@ jobs:
           $root = "$env:RUNNER_TEMP/pilot"
           $meta = Get-Content "$root/build.json" -Raw | ConvertFrom-Json
           "$($meta.SHA256)  $(Split-Path -Leaf $meta.ZIP)" | Set-Content "$root/SHA256SUMS.txt" -Encoding utf8NoBOM
-          "$($meta.ExeSHA256.ToLowerInvariant())  BnG-Community-Pilot-0.2.47-P3.exe" | Add-Content "$root/SHA256SUMS.txt" -Encoding utf8NoBOM
+          "$($meta.ExeSHA256.ToLowerInvariant())  BnG-Community-Pilot-0.2.85-P4.exe" | Add-Content "$root/SHA256SUMS.txt" -Encoding utf8NoBOM
           "$($meta.HelperSHA256.ToLowerInvariant())  bng-pregame.exe" | Add-Content "$root/SHA256SUMS.txt" -Encoding utf8NoBOM
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         if: github.event_name != 'pull_request'

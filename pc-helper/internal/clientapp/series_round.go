@@ -54,8 +54,8 @@ func (c *Controller) rememberSeriesRound(revision uint64, source MatchView, s *p
 	return false
 }
 
-// A deciding win must go through the normal, independently verified
-// rematch path. An intermediate round can only lead to a fresh read.
+// The boolean authorizes a lookup of the next round. A deciding result
+// may prove the final score but can never by itself authorize a rematch.
 func (r seriesRound) after(m MatchView) (portal.SeriesView, bool) {
 	s := r.before
 	if r.conflict || !r.matches(m) || m.State != "confirmed" || m.Winner == nil {
@@ -71,7 +71,11 @@ func (r seriesRound) after(m MatchView) (portal.SeriesView, bool) {
 	default:
 		return s, false
 	}
-	return s, s.HostWins < 2 && s.GuestWins < 2
+	if s.HostWins == 2 || s.GuestWins == 2 {
+		s.State = "done"
+		return s, false
+	}
+	return s, true
 }
 
 func (r seriesRound) follows(m MatchView, fresh *portal.SeriesView) bool {

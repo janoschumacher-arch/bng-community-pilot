@@ -1,9 +1,10 @@
 package netmenu
 
 import (
+	"slices"
+
 	"bngpilot/pc-helper/internal/pregame"
 	"bngpilot/pc-helper/internal/w2file"
-	"slices"
 )
 
 // A series belongs only to this lobby session. The lobby identifies players
@@ -50,11 +51,16 @@ func (r *Result) rememberTeams(v pregame.Snapshot) {
 	}
 }
 
-func (r *Result) describeDuel(d w2file.Decision) {
-	if r.MatchID != "" || d.Report == nil || len(r.hostTeams) != 1 || len(r.guestTeams) != 1 {
+func (r *Result) describeDuel(d w2file.Decision, game, stats []byte) {
+	if d.Report == nil || len(r.hostTeams) != 1 || len(r.guestTeams) != 1 {
 		return
 	}
-	for i, team := range []string{r.hostTeams[0], r.guestTeams[0]} {
+	names := [2]string{r.hostTeams[0], r.guestTeams[0]}
+	if r.MatchID != "" && (r.MatchGame == "" || r.MatchRoom == "" || r.MatchMode != "bng" && r.MatchMode != "roper" ||
+		!w2file.DuelTeamsMatch(game, stats, names)) {
+		return
+	}
+	for i, team := range names {
 		r.Teams = append(r.Teams, w2file.FreeTeam{Controller: i, Name: team, Health: d.Health[i], Forfeited: d.Forfeited[i]})
 		if !r.Draw && d.WinnerController == i {
 			r.WinningTeam = team

@@ -184,20 +184,27 @@ func (s *Session) putTeams(g []byte) error {
 	return nil
 }
 
+func writeGameSpeech(field []byte, folder, name string) error {
+	var voice [35]byte
+	if err := writeText(voice[:], name); err != nil {
+		return err
+	}
+	copy(field, voice[:32])
+	if !isSpeech(folder, name) {
+		// A leading NUL makes the original loader use the default bank.
+		field[0] = 0
+	}
+	return nil
+}
+
 func writeGameTeam(record []byte, folder string, controller byte, t team) error {
 	record[0] = controller
 	if err := writeText(record[2:19], t.name); err != nil {
 		return err
 	}
 	clear(record[68:102])
-	var voice [35]byte
-	if err := writeText(voice[:], t.speech); err != nil {
+	if err := writeGameSpeech(record[68:100], folder, t.speech); err != nil {
 		return err
-	}
-	copy(record[68:100], voice[:32])
-	if !isSpeech(folder, t.speech) {
-		// A leading NUL makes the original loader use the default bank.
-		record[68] = 0
 	}
 	for k, worm := range t.worms {
 		start := 104 + k*20

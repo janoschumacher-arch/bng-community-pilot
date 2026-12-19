@@ -73,6 +73,14 @@ type SetupMessage struct {
 	Text   string `json:"text"`
 }
 
+// TeamDetail is a local choice in the same order as Teams. It never enters
+// the lobby, portal or DirectPlay protocol.
+type TeamDetail struct {
+	Name   string   `json:"name"`
+	Speech string   `json:"speech"`
+	Worms  []string `json:"worms"`
+}
+
 type Snapshot struct {
 	Status          string         `json:"status"`
 	Host            string         `json:"host"`
@@ -108,7 +116,9 @@ type Snapshot struct {
 	Starting        bool           `json:"starting"`
 	Hosting         bool           `json:"hosting"`
 	Teams           []string       `json:"teams"`
+	TeamDetails     []TeamDetail   `json:"teamDetails,omitempty"`
 	Profiles        []string       `json:"profiles"`
+	Defaults        []Settings     `json:"defaults,omitempty"`
 	Maps            []string       `json:"maps"`
 	Preview         string         `json:"preview"`
 	Profile         string         `json:"profile"`

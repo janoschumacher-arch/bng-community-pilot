@@ -78,6 +78,26 @@ func paired(s clientapp.Snapshot, v lobby.Snapshot, id string, hosting bool, now
 	}
 	return clientapp.MatchView{}, errPair
 }
+
+// Only a new join needs a waiting Android host. Older portals omit both
+// fields. An existing guest can see "playing" during the final launch check.
+func initialPair(s clientapp.Snapshot, v lobby.Snapshot, id string, hosting bool, now time.Time) (clientapp.MatchView, error) {
+	p, err := paired(s, v, id, hosting, now)
+	if err != nil {
+		return p, err
+	}
+	if p.AppPaired && p.Mode != "bng" {
+		return clientapp.MatchView{}, errPair
+	}
+	if p.AppPaired && (p.HostState != "" || p.HostUntil != "") {
+		until, err := time.Parse(time.RFC3339Nano, p.HostUntil)
+		if p.HostState != portal.PresenceWaiting || err != nil || !until.After(now) {
+			return clientapp.MatchView{}, errPair
+		}
+	}
+	return p, nil
+}
+
 func (m *Menu) checkPairing(a *attempt, v lobby.Snapshot) error {
 	if !sameRoom(a.offer, v) {
 		return lobby.ErrStale
@@ -155,7 +175,7 @@ func (m *Menu) prepare(life context.Context, q Command, v lobby.Snapshot) error 
 		if s.Error != "" {
 			return errors.New(s.Error)
 		}
-		p, err := paired(s, v, q.MatchID, a.hosting, time.Now())
+		p, err := initialPair(s, v, q.MatchID, a.hosting, time.Now())
 		if err != nil {
 			return err
 		}
@@ -535,6 +555,7 @@ func (a *attempt) resultAtLaunch(r *pregame.Round, setup pregame.Snapshot, gameH
 		p.Server == a.offer.Server && p.Room == a.room && strings.TrimSpace(p.Room) != "" && strings.TrimSpace(p.Game) != "" &&
 		(p.Mode == "bng" && (!p.AppPaired || !a.hosting) || p.Mode == "roper" && !p.AppPaired) {
 		result.MatchGame, result.MatchRoom, result.MatchMode = p.Game, p.Room, p.Mode
+		result.rememberTeams(setup)
 	}
 	return result
 }
@@ -617,7 +638,7 @@ func readResult(folder string, r Result, exit error) Result {
 	r.Winner = map[string]string{"android": r.Host, "pc": r.Guest, "draw": "Unentschieden"}[d.Report.Winner]
 	r.Draw = d.Report.Winner == "draw"
 	r.Seconds = d.Report.Seconds
-	r.describeDuel(d)
+	r.describeDuel(d, game, stats)
 	return r
 }
 func (m *Menu) finished(exit error) {

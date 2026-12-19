@@ -22,6 +22,7 @@ type leagueGameTarget struct {
 	profileRounds []*int64
 	profileCup    json.RawMessage
 	reignStart    int64
+	postAt        int64
 }
 
 type gameSelection struct {
@@ -51,16 +52,49 @@ func (s *gameSelection) mark(t leagueGameTarget, token string, scope int, rival 
 	return t.ref
 }
 
+// Public contributions have a series ID but no mode or player pair. Bind
+// exactly the displayed contribution to the original visitor and tab. A
+// changed or hidden post must not resolve to a still-public game by itself.
+func (s *gameSelection) markPost(token, account string, viewer int64, profile *LeagueProfile, row leaguePostReply, game string) string {
+	mac := hmac.New(sha256.New, []byte(token))
+	if err := json.NewEncoder(mac).Encode([]any{"bngpilot/league-post-game/v1", account, viewer,
+		profile.Mode, profile.History.Page, profile.Rivals, row.Author, row.Name,
+		row.ID, row.Kind, row.At, *row.Caption, game}); err != nil {
+		return ""
+	}
+	ref := hex.EncodeToString(mac.Sum(nil))
+	if s != nil && hmac.Equal([]byte(s.ref), []byte(ref)) {
+		players := map[int64]string{row.Author: row.Name}
+		if viewer != 0 {
+			players[viewer] = account
+		}
+		s.target = &leagueGameTarget{
+			id: game, mode: profile.Mode, ref: ref, source: "post", postAt: row.At,
+			player: row.Author, players: players,
+		}
+	}
+	return ref
+}
+
 func (p leagueProfileReply) linkGames(token string, profile *LeagueProfile, pick *gameSelection) {
+	source := "profile"
+	if profile.Rivals {
+		source = "rivals"
+	}
 	for i := range profile.History.Entries {
 		entry := &profile.History.Entries[i]
-		g := p.History.Entries[i]
-		target := leagueGameTarget{id: g.ID, mode: p.Mode, player: p.Player.ID, source: "profile", profile: entry, profileRounds: g.Rounds, profileCup: g.Cup}
-		if pick != nil {
-			target.players = map[int64]string{p.Player.ID: p.Player.Name, g.Rival: g.Name}
-		}
-		entry.Ref = pick.mark(target, token, profile.History.Page, g.Rival, entry)
+		target := p.historyTarget(i, entry, source, pick != nil)
+		entry.Ref = pick.mark(target, token, profile.History.Page, p.History.Entries[i].Rival, entry)
 	}
+}
+
+func (p *leagueProfileReply) historyTarget(i int, entry *LeagueGame, source string, bind bool) leagueGameTarget {
+	g := p.History.Entries[i]
+	target := leagueGameTarget{id: g.ID, mode: p.Mode, player: p.Player.ID, source: source, profile: entry, profileRounds: g.Rounds, profileCup: g.Cup}
+	if bind {
+		target.players = map[int64]string{p.Player.ID: p.Player.Name, g.Rival: g.Name}
+	}
+	return target
 }
 
 func (r leagueRecordsReply) linkGames(token string, table *LeagueTable, book *LeagueRecords, pick *gameSelection) {
@@ -111,7 +145,7 @@ func ValidGameSelection(r CommunityRequest) bool {
 		return false
 	}
 	if r.Name == "" {
-		return r.Page == 0 && ValidRecordPeriod(r.Days)
+		return !r.Rivals && r.Page == 0 && ValidRecordPeriod(r.Days)
 	}
 	return profileName(r.Name) && r.Days == 0 && r.Page >= 0 && r.Page <= 1000000
 }
@@ -120,12 +154,25 @@ func (c *Client) LeagueGame(ctx context.Context, token, account string, r Commun
 	if r.Action != "league-game" || !ValidGameSelection(r) || !profileName(account) {
 		return nil, c.protocol("ungültige Auswahl der Ligapartie")
 	}
+	target, err := c.resolveLeagueGame(ctx, token, account, r)
+	if err != nil {
+		return nil, err
+	}
+	var series leagueGameReply
+	game, err := c.loadLeagueGame(ctx, token, *target, &series)
+	if err == nil {
+		game.Personal = series.personalRound(game, account)
+	}
+	return game, err
+}
+
+func (c *Client) resolveLeagueGame(ctx context.Context, token, account string, r CommunityRequest) (*leagueGameTarget, error) {
 	pick := &gameSelection{ref: r.Ref}
 	var err error
 	if r.Name == "" {
 		_, err = c.leagueRecords(ctx, token, r.Mode, r.Days, pick)
 	} else {
-		_, err = c.leagueProfile(ctx, token, account, r.Name, r.Mode, r.Page, pick)
+		_, err = c.leagueProfile(ctx, token, account, r.Name, r.Mode, r.Page, r.Rivals, pick)
 	}
 	if err != nil {
 		return nil, err
@@ -133,5 +180,5 @@ func (c *Client) LeagueGame(ctx context.Context, token, account string, r Commun
 	if pick.target == nil {
 		return nil, ErrLeagueGameChanged
 	}
-	return c.readLeagueGame(ctx, token, *pick.target)
+	return pick.target, nil
 }

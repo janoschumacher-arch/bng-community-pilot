@@ -7,6 +7,21 @@
    stammen vom eigenen Server (img-src/font-src 'self').
    ========================================================================== */
 
+/* Auch bei einem Ausfall dürfen alte Lobbydaten nicht als aktuell erscheinen. */
+[data-live-expired] { display: none !important; }
+.live-note[hidden] { display:none; }
+.live-note:not([hidden]) {
+  margin-block: .75rem;
+  padding: .75rem 1rem;
+  color: #25190f;
+  background: #fff0bd;
+  border: 2px solid currentColor;
+  border-radius: .75rem;
+  overflow-wrap: anywhere;
+}
+.live-note :is(a,button) { color: inherit; font: inherit; font-weight: 800; text-decoration: underline; }
+.live-note button { cursor:pointer; background: transparent; border: 0; }
+
 /* ---------- 1. Schriften (selbst gehostet, SIL OFL 1.1, siehe assets/) ----- */
 @font-face {
   font-family: "Bangers";
@@ -2296,3 +2311,70 @@ body :is(a,button,select,summary,textarea,input:not([type="checkbox"],[type="rad
 .legal-links { display: flex; flex-wrap: wrap; gap: .75rem 1.3rem; margin-block: 1rem; }
 .legal-links a { font-weight: 700; }
 .legal-form-note { line-height: 1.6; font-size: .95rem; }
+
+/* Shared entry point for both lobbies and the ranked portal search. */
+#seek { scroll-margin-top:1rem; }
+#seek :is(.play-lobby,.play-paired,.play-ranked) { margin-block:1rem; }
+#seek .play-lobby .list { margin-block:.65rem; }
+#seek .play-lobby .pane__intro { margin-block:.55rem .85rem; }
+#seek .play-ranked, #seek .play-paired { border-top:2px dashed var(--ink-soft); padding-top:1rem; }
+#seek .play-ranked:last-child, #seek .play-paired:last-child { margin-bottom:0; }
+#seek .play-ranked > .list { margin-bottom:1rem; }
+.play-guide { background:var(--paper-hi); border-left:5px solid var(--red-deep); padding:.8rem 1rem; margin-block:.75rem; }
+.play-guide h3 { font-size:1.15rem; line-height:1.25; margin:0; }
+.play-guide p, .play-share p { margin:.45rem 0 0; max-width:63ch; }
+.play-guide code { background:var(--cheese-hi); color:var(--ink); font-weight:800; padding:0 .22em; }
+.play-share summary,.play-guide summary { cursor:pointer; font-weight:800; color:var(--red-deep); text-decoration:underline; text-underline-offset:3px; }
+.play-share summary { padding-block:.65rem; }
+.play-share .play-invite { margin:0 0 .8rem; user-select:all; }
+.play-share [role="status"] { display:block; margin-top:.6rem; }
+html:not(.play-copy) .play-share button { display:none; }
+.play-lobby:has(.list):not(:has(li:not([data-live-expired]))) { display:none; }
+
+/* Casual play stays separate from the rated board, even on narrow screens. */
+.play-board { display:grid; gap:var(--gap); min-width:0; }
+#frei { background:#e3f4df url("assets/paper.svg") repeat 0 0/160px 160px; background-blend-mode:multiply;
+    border-color:#183226; color:#172e24; container-type:inline-size; }
+.free-head { display:flex; gap:.6rem 1rem; align-items:center; flex-wrap:wrap; justify-content:space-between;
+    padding-bottom:.85rem; border-bottom:2px dashed #568265; }
+.free-head h2 { background:#104d3a; color:#fff8dc; font:400 clamp(1.55rem,4.6cqi,2.1rem)/1 var(--font-display);
+    padding:.38em .65em; transform:rotate(-1deg); border-radius:.55rem .4rem .6rem .3rem; }
+.free-head strong { font-size:.97rem; color:#194734; }
+.free-count { font-size:.96rem; font-weight:900; margin:.9rem 0 .55rem; }
+.free-empty { font-weight:800; margin:.9rem 0 .35rem; }
+.free-help,.ready-place small { font-size:.9rem; font-weight:600; color:#304b3a; }
+.free-help { margin:.55rem 0 0; }
+.free-help a { color:#134735; text-decoration:underline; }
+.ready-line { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.5rem 1rem; }
+.ready-name { min-width:0; flex:1 1 10rem; }
+.ready-name strong { font-size:1.12rem; font-weight:950; }
+.ready-place { max-width:100%; }
+.ready-place small { display:block; }
+.ready-schemes { display:flex; gap:.35rem; margin-top:.2rem; flex-wrap:wrap; }
+.ready-schemes span,.ready-self { border:1px solid #578366; border-radius:.45rem; padding:.08rem .43rem;
+    font-size:.86rem; font-weight:800; background:#fcffed; overflow-wrap:anywhere; }
+.ready-self { background:#124834; color:white; margin-inline-start:.48rem; }
+#free-controls { margin-top:.95rem; }
+.free-main,.ready-active { display:flex; gap:.8rem; flex-wrap:wrap; align-items:end; }
+.free-main .field,.ready-active > div { flex:1 1 13rem; }
+.ready-active { background:#fffae2; padding:.8rem; border-radius:.65rem; align-items:center; }
+.ready-active p { margin:0; }
+#frei .btn--ready,#frei .btn--ready:visited,.nav .nav-free { background:#95edba; color:#142c20; }
+#frei .btn--ready:hover,.nav .nav-free:hover { background:#bbffcc; }
+.free-form .field { margin-bottom:.22rem; }
+.free-form :is(select,input) { background-color:#fffae9; }
+.free-options { margin-top:.55rem; }
+.free-options .field { margin-block:.35rem .7rem; }
+.free-edit .btn--ready { margin-top:.65rem; }
+#frei summary { font-weight:850; text-decoration:underline; text-underline-offset:.16em; cursor:pointer;
+    padding-block:.5rem; color:#124a37; }
+#frei details[open] { flex-basis:100%; }
+.free-foot { display:flex; flex-wrap:wrap; gap:.05rem 1.5rem; padding-top:.5rem; margin-top:.9rem; border-top:2px dashed #568265; }
+.free-foot details { min-width:0; }
+.free-foot p { margin:0 0 .6rem; }
+#ranked .play-ranked { border-top:0; padding-top:0; }
+@container (max-width:27rem) {
+    .free-main .btn,.free-main .field { flex-basis:100%; }
+    .ready-place { width:100%; }
+    .free-head { gap:.45rem; }
+}

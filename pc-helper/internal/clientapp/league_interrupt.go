@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"bngpilot/pc-helper/internal/portal"
+	"bngpilot/pc-helper/internal/session"
 )
 
 type interruptAPI interface {
@@ -21,46 +22,100 @@ type interruptOffer struct {
 
 const interruptBlocked = "Prüfe zuerst laufende Spiele und gespeicherte Ergebnisse."
 
-// The original Decision bridge is also callable independently of the UI.
-// Re-read even a reservation: the host may have claimed it in the meantime.
-// Paired league rounds always need the separate technical confirmation.
-func (c *Controller) cancelMatch(token, id string) error {
+type cancelSelection struct {
+	state    string
+	revision uint64
+}
+
+// CancelGuest binds the guest's choice to the state shown by the list or
+// detail view. In particular, a reservation is not consent to stop a game.
+func (c *Controller) CancelGuest(id, state string, accountRevision uint64) Snapshot {
+	if accountRevision == 0 || state != "reserved" && state != portal.StatePaired {
+		return c.localActionError("Entscheidung wird vorbereitet …", portal.ErrInterruptChanged.Error())
+	}
+	return c.decision(id, portal.DecisionCancel, nil, &cancelSelection{state: state, revision: accountRevision})
+}
+
+func (m MatchView) cancellableBy(player, state string) bool {
+	return m.State == state && (state == "reserved" || state == portal.StatePaired) &&
+		m.Game != "" && ownGuest(player, m.Role, m.Host, m.Opponent) && hasAction(m.Actions, portal.DecisionCancel) &&
+		m.Winner == nil && m.Seconds == nil && m.PCWinner == nil && m.PCSeconds == nil &&
+		!m.AppPaired && m.HostUntil == "" && (m.HostState == "" || state == portal.StatePaired && m.HostState == portal.PresenceClosed)
+}
+
+var errReservationTaken = errors.New(reservationTaken)
+
+// Return the verified round and the state selected by the guest for
+// reconciliation. A choice may refer to an older round absent from Home.
+func (c *Controller) cancelMatch(stored session.Session, id string, card MatchView, choice *cancelSelection) (MatchView, error) {
+	state := card.State
+	if choice != nil {
+		state = choice.state
+	} else if card.ID == "" {
+		return MatchView{}, portal.ErrInterruptChanged
+	}
+	if card.ID == id && state == "reserved" && card.State == portal.StatePaired {
+		card.State = state
+		return card, errReservationTaken
+	}
+	if card.ID != "" && (card.ID != id || !card.cancellableBy(stored.Player, state)) {
+		return MatchView{}, portal.ErrInterruptChanged
+	}
+
 	ctx, cancel := context.WithTimeout(c.ctx, 15*time.Second)
 	defer cancel()
-	if api, ok := c.portal.(interface {
-		communityAPI
-		seriesAPI
-	}); ok {
-		data, err := api.Community(ctx, token, portal.CommunityRequest{Action: "match", ID: id})
+	api, ok := c.portal.(communityAPI)
+	if !ok {
+		// Minimal adapters cannot establish a detail selection or exclude
+		// a league series. Only a known reservation can be cancelled.
+		if choice != nil || state != "reserved" {
+			return MatchView{}, portal.ErrInterruptChanged
+		}
+		_, err := c.submitGuestDecision(ctx, stored, id, portal.DecisionCancel, "")
+		return card, err
+	}
+	data, err := api.Community(ctx, stored.Token, portal.CommunityRequest{Action: "match", ID: id})
+	if err != nil {
+		return card, err
+	}
+	m := data.Match
+	if m == nil || m.ID != id {
+		return MatchView{}, portal.ErrInterruptChanged
+	}
+	c.rememberGuestRef(stored, m)
+	fresh := matchView(*m)
+	if card.ID != "" && !card.sameGuestRound(fresh) {
+		return MatchView{}, portal.ErrInterruptChanged
+	}
+	if state == "reserved" && fresh.State == portal.StatePaired && ownGuest(stored.Player, m.Role, m.Host, m.Opponent) {
+		fresh.State = state
+		return fresh, errReservationTaken
+	}
+	if !fresh.cancellableBy(stored.Player, state) {
+		return MatchView{}, portal.ErrInterruptChanged
+	}
+	if state == portal.StatePaired {
+		series, ok := c.portal.(seriesAPI)
+		if !ok {
+			return MatchView{}, portal.ErrInterruptChanged
+		}
+		s, err := series.RoundSeries(ctx, stored.Token, m.Mode, id)
 		if err != nil {
-			return err
+			return fresh, err
 		}
-		m := data.Match
-		if m == nil || m.ID != id || m.Role != portal.RoleGuest || !hasAction(m.Actions, "cancel") ||
-			m.Winner != nil || m.Seconds != nil || m.PCWinner != nil || m.PCSeconds != nil {
-			return portal.ErrInterruptChanged
+		if s != nil || !c.runtime.handoff.TryLock() {
+			return MatchView{}, portal.ErrInterruptChanged
 		}
-		switch m.State {
-		case portal.StatePaired:
-			s, err := api.RoundSeries(ctx, token, m.Mode, id)
-			if err != nil {
-				return err
-			}
-			if s != nil || m.AppPaired || m.HostUntil != nil || m.HostState != nil && *m.HostState != portal.PresenceClosed ||
-				!c.runtime.handoff.TryLock() {
-				return portal.ErrInterruptChanged
-			}
-			defer c.runtime.handoff.Unlock()
-			if !c.interruptIdle(ctx, id) {
-				return portal.ErrInterruptChanged
-			}
-		case "reserved":
-		default:
-			return portal.ErrInterruptChanged
+		defer c.runtime.handoff.Unlock()
+		if !c.interruptIdle(ctx, id) {
+			return MatchView{}, portal.ErrInterruptChanged
 		}
 	}
-	_, err := c.portal.Decision(ctx, token, id, portal.DecisionCancel)
-	return err
+	if ctx.Err() != nil || choice != nil && !c.activeAccountRevision(stored, choice.revision) {
+		return MatchView{}, portal.ErrInterruptChanged
+	}
+	_, err = c.submitGuestDecision(ctx, stored, id, portal.DecisionCancel, m.DecisionRef)
+	return fresh, err
 }
 
 // Home is an additional consistency check. The adapter reads the exact

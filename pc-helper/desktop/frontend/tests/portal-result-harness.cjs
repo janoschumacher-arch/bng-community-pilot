@@ -37,12 +37,16 @@ function fixture(mode,role){
 
 // The local game and portal can update independently, including while a
 // command reply is held. A matching game name or opponent is never enough.
-async function desktop(t,mode="bng",role="host",reviewName="Serie & Revanche"){
+async function desktop(t,mode="bng",role="host",reviewName="Serie & Revanche",clockAt){
   const f=fixture(mode,role),{previous,paired,similar,proof}=f;
   const context=await openContext({viewport:{width:1280,height:720},serviceWorkers:"block",reducedMotion:"reduce"});
   t.after(()=>context.close());
   const page=await context.newPage(),errors=[];
   page.setDefaultTimeout(4500);
+  if(clockAt!==undefined){
+    await page.clock.install({time:new Date(clockAt-60000)});
+    await page.clock.pauseAt(new Date(clockAt));
+  }
   page.on("pageerror",e=>errors.push(e.message));
   t.after(()=>assert.deepEqual(errors,[]));
   await context.route("**/*",route=>{

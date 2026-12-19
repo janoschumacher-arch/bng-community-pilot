@@ -14,6 +14,8 @@ import (
 // selected row. In particular, rounds contain roles, never player numbers.
 type LeagueGameDetail struct {
 	Ref       string   `json:"ref"`
+	Personal  bool     `json:"personal,omitempty"`
+	PostLink  bool     `json:"postLink,omitempty"`
 	Mode      string   `json:"mode"`
 	Kind      string   `json:"kind"`
 	BestOf    int      `json:"bestOf"`
@@ -42,30 +44,101 @@ type leagueGameReply struct {
 }
 
 func (c *Client) readLeagueGame(ctx context.Context, token string, target leagueGameTarget) (*LeagueGameDetail, error) {
+	return c.loadLeagueGame(ctx, token, target, &leagueGameReply{})
+}
+
+func (c *Client) queryLeagueGame(ctx context.Context, token, mode, id string, s *leagueGameReply) error {
+	q := url.Values{"mode": {mode}, "id": {id}}
+	return c.callQuery(ctx, http.MethodGet, "/api/client/league/game", q, token, nil, s)
+}
+
+func (c *Client) loadLeagueGame(ctx context.Context, token string, target leagueGameTarget, s *leagueGameReply) (*LeagueGameDetail, error) {
 	if token == "" || strings.ContainsAny(token, " \t\r\n") || (target.mode != "bng" && target.mode != "roper") ||
 		!idPattern.MatchString(target.id) || !gameRef.MatchString(target.ref) ||
 		target.player < 1 || target.player >= 1<<53 || !profileName(target.players[target.player]) ||
-		(target.source == "profile") != (target.profile != nil) {
+		(target.source == "profile" || target.source == "rivals") != (target.profile != nil) {
 		return nil, c.protocol("ungültige Auswahl der Ligapartie")
 	}
 	switch target.source {
-	case "profile", "streak", "elo", "rate", "reign":
+	case "profile", "rivals", "streak", "elo", "rate", "reign":
+	case "post":
+		if target.postAt < 1 || target.postAt > 8640000000000000 {
+			return nil, c.protocol("ungültiger Zeitpunkt des Beitrags")
+		}
 	default:
 		return nil, c.protocol("ungültige Herkunft der Ligapartie")
 	}
-	var s leagueGameReply
-	q := url.Values{"mode": {target.mode}, "id": {target.id}}
-	if err := c.callQuery(ctx, http.MethodGet, "/api/client/league/game", q, token, nil, &s); err != nil {
+	if err := c.queryLeagueGame(ctx, token, target.mode, target.id, s); err != nil {
 		return nil, err
 	}
-	detail := s.detail(target)
+	// gameInfo selects a globally unique series by ID. Only an off-page
+	// post lacks a known mode. The query uses its profile mode, but the
+	// confirmed series decides which league and opponent to display.
+	if target.source == "post" {
+		if (s.Mode != "bng" && s.Mode != "roper") || s.At > target.postAt {
+			return nil, c.protocol("die Begegnung passt nicht zum Profilbeitrag")
+		}
+		target.mode = s.Mode
+	}
+	detail := s.checkedResult(target)
 	if detail == nil {
+		return nil, c.protocol("die abgeschlossene Ligapartie passt nicht zum ausgewählten Eintrag")
+	}
+	if detail.PostLink {
+		other := s.Android
+		if other == target.player {
+			other = s.PC
+		}
+		if err := c.resolvePostRival(ctx, token, target, other); err != nil {
+			return nil, err
+		}
+	}
+	if !s.bindPlayers(detail, target) {
 		return nil, c.protocol("die abgeschlossene Ligapartie passt nicht zum ausgewählten Eintrag")
 	}
 	return detail, nil
 }
 
+// Resolve only the other participant of an already checked game. A public
+// preview identifies unranked players too, without paging through histories.
+func (c *Client) resolvePostRival(ctx context.Context, token string, target leagueGameTarget, other int64) error {
+	q := url.Values{"id": {strconv.FormatInt(other, 10)}, "mode": {target.mode}, "preview": {"1"}}
+	var rival profileIdentity
+	if err := c.callQuery(ctx, http.MethodGet, "/api/client/league/profile", q, token, nil, &rival); err != nil {
+		return err
+	}
+	name := rival.Player.Name
+	if !profileName(name) || !rival.matches(target.mode, name) || rival.Player.ID != other {
+		return c.protocol("das Gegnerprofil passt nicht zur verknüpften Partie")
+	}
+	for id, known := range target.players {
+		if id == other && known != name || id != other && strings.EqualFold(known, name) {
+			return c.protocol("widersprüchliche Spielerzuordnung zur verknüpften Partie")
+		}
+	}
+	target.players[other] = name
+	return nil
+}
+
+// Cup reconciliation calls detail directly. Its history already identifies
+// both players, so it must always get the full name and score checks.
 func (s leagueGameReply) detail(target leagueGameTarget) *LeagueGameDetail {
+	d := s.checkedResult(target)
+	if d == nil || !s.bindPlayers(d, target) {
+		return nil
+	}
+	return d
+}
+
+func (s leagueGameReply) bindPlayers(d *LeagueGameDetail, target leagueGameTarget) bool {
+	d.Host, d.Guest = target.players[s.Android], target.players[s.PC]
+	return profileName(d.Host) && profileName(d.Guest) && !strings.EqualFold(d.Host, d.Guest) &&
+		d.matches(target, s.Android == target.player)
+}
+
+// Validate the game before using either participant in another request.
+// Preserve the validated match ID for a later private read by the same caller.
+func (s *leagueGameReply) checkedResult(target leagueGameTarget) *LeagueGameDetail {
 	// gameInfo omits match for spectators. If present, it identifies the
 	// last round and cannot substitute for the ID of the selected series.
 	if s.ID != target.id || s.Mode != target.mode || s.State != "done" || s.InvitationExpired ||
@@ -84,8 +157,7 @@ func (s leagueGameReply) detail(target leagueGameTarget) *LeagueGameDetail {
 		return nil
 	}
 	v := s.view()
-	host, guest := target.players[s.Android], target.players[s.PC]
-	if v == nil || !profileName(host) || !profileName(guest) || strings.EqualFold(host, guest) ||
+	if v == nil ||
 		s.Title == nil || s.Formal == nil || s.Seconds == nil || *s.Seconds < 0 || *s.Seconds > 86400*int64(len(s.Rounds)) {
 		return nil
 	}
@@ -113,11 +185,8 @@ func (s leagueGameReply) detail(target leagueGameTarget) *LeagueGameDetail {
 	}
 	d := &LeagueGameDetail{
 		Ref: target.ref, Mode: v.Mode, Kind: v.Kind, BestOf: v.BestOf, Rated: v.Rated, Title: *s.Title, Cup: cup,
-		Host: host, Guest: guest, HostWins: v.HostWins, GuestWins: v.GuestWins, Draws: v.Draws,
+		PostLink: target.source == "post", HostWins: v.HostWins, GuestWins: v.GuestWins, Draws: v.Draws,
 		At: at, Seconds: *s.Seconds, Rounds: make([]string, len(s.Rounds)),
-	}
-	if !d.matches(target, s.Android == target.player) {
-		return nil
 	}
 	for i, winner := range s.Rounds {
 		switch {
@@ -138,8 +207,13 @@ func (d LeagueGameDetail) matches(target leagueGameTarget, isHost bool) bool {
 		wins, losses, opponent = d.GuestWins, d.HostWins, d.Host
 	}
 	switch target.source {
-	case "profile":
+	case "post":
+		return d.PostLink
+	case "profile", "rivals":
 		g := target.profile
+		if target.source == "rivals" && !d.Rated {
+			return false
+		}
 		result := "U"
 		if wins > losses {
 			result = "S"

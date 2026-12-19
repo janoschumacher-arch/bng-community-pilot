@@ -6,10 +6,10 @@ import (
 	"bngpilot/pc-helper/internal/portal"
 )
 
-// A rated rematch keeps the same two roles across rounds. An Android
+// A series keeps the same roles and rating policy across rounds. An Android
 // pairing belongs to one BnG round and never grants a PC host claim.
 func continuationRole(s portal.SeriesView, m MatchView) bool {
-	return (s.Kind == "regular" || s.Kind == "rematch" && s.Rated) &&
+	return (s.Kind == "regular" || s.Kind == "rematch" && s.Rated || s.Kind == "friendly" && !s.Rated) &&
 		(!m.AppPaired || m.Mode == "bng" && m.Role == portal.RoleGuest)
 }
 
@@ -97,9 +97,8 @@ func (c *Controller) verifiedContinuation(prior seriesRound, s portal.SeriesView
 			if !continuationRole(s, m) || !prior.follows(m, &s) {
 				return false
 			}
-			// Check the exact Home rights on either side of a rematch or
-			// Android pairing. Regular PC games keep their legacy checks.
-			if next.State == portal.StatePaired && (m.AppPaired || next.AppPaired || s.Kind == "rematch") {
+			// Preserve legacy rights checks for regular PC games only.
+			if next.State == portal.StatePaired && (m.AppPaired || next.AppPaired || s.Kind != "regular") {
 				right := "cancel"
 				if next.Role == portal.RoleHost {
 					right = "host-presence"

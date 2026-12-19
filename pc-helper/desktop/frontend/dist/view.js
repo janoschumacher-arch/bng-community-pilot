@@ -17,7 +17,7 @@
   }
 
   // Details, Home and the lobby must agree on the current player's role.
-  function canOpenNetwork(match, player) {
+  function hasNetworkRole(match, player) {
     if (!player || !match?.id || match.state !== "paired" || match.hostState === "closed") return false;
     const host = match.role === "host";
     if ((!host && match.role !== "guest") || (host ? match.host : match.opponent) !== player) return false;
@@ -27,8 +27,43 @@
       match.mode === "roper" && actions.includes(host ? "host-presence" : "cancel");
   }
 
+  function hostDeadline(m) {
+    const end = m.appPaired && m.expires ? Date.parse(m.expires) : Infinity;
+    return m.hostState === "waiting" ? Math.min(Date.parse(m.hostUntil),end) : end;
+  }
+
+  // A legacy app may supply no presence at all. Once an Android
+  // host publishes a lease, a new guest may enter only while it waits.
+  function hostReady(m, includeExpired = false) {
+    const due = hostDeadline(m);
+    if (!m.hostState && !m.hostUntil) return due > Date.now();
+    if (m.hostState !== "waiting" || !hasHostExpiry(m)) return false;
+    return Number.isFinite(due) && (includeExpired || due > Date.now());
+  }
+
+  function canOpenNetwork(match, player) {
+    return hasNetworkRole(match, player) && (!match.appPaired || hostReady(match));
+  }
+
   function hasHostExpiry(match) {
     return !!(match && typeof match.hostUntil === "string" && match.hostUntil.length > 0);
+  }
+
+  function hostPresence(m) {
+    if (m.state !== "paired") return "";
+    if (m.tournament && !(m.mode === "bng" && m.appPaired && m.role === "guest")) return "";
+    if (!m.hostState) return m.appPaired && hostDeadline(m) <= Date.now() ?
+      uiText("Hoststatus")+" · "+uiText("Abgelaufen") : "";
+    let label;
+    if (m.hostState === "waiting") {
+      const until = hostDeadline(m);
+      if (!Number.isFinite(until)) return uiText("Hoststatus unbekannt");
+      label = until <= Date.now() ? uiText("Abgelaufen") :
+        uiText("Wartet im Spiel")+" · "+uiText("Gültig bis")+" "+formatTime(new Date(until).toISOString());
+    } else if (m.hostState === "playing") label = uiText("Spiel läuft");
+    else if (m.hostState === "closed") label = uiText("Beendet");
+    else return uiText("Hoststatus unbekannt");
+    return uiText("Hoststatus")+" · "+label;
   }
 
   // Only the explicit command result may nominate cards. Never infer a
@@ -138,7 +173,7 @@
   function confirmationReport(m, player) {
     if (!player || !m?.id || !m.game || m.role !== "guest" || m.state !== "reported" ||
         m.opponent !== player || !m.host || m.host === player || !Number.isSafeInteger(m.seconds) ||
-        m.seconds < 0 || !["android","pc","draw"].includes(m.winner)) return "";
+        m.seconds < 0 || m.seconds > 86400 || !["android","pc","draw"].includes(m.winner)) return "";
     const outcome = m.winner === "draw" ? uiText("Remis") :
       uiText("Sieger") + " · " + (m.winner === "android" ? m.host : m.opponent);
     return [m.game, outcome, m.seconds + " s"].join(" · ") + "\n" +
@@ -190,5 +225,5 @@
     return uiText("Keine automatische Meldung belegt · Details prüfen");
   }
 
-  return { matchActions, canOpenNetwork, rematchCandidates, openSeriesCard, hasHostExpiry, publicSeeking, formatTime, formatRenewed, modeText, serverText, smallClockDelta, minorClockDifference, compareReports, confirmationReport, roundDelivery, reportStatus };
+  return { matchActions, hasNetworkRole, hostDeadline, hostReady, canOpenNetwork, rematchCandidates, openSeriesCard, hasHostExpiry, hostPresence, publicSeeking, formatTime, formatRenewed, modeText, serverText, smallClockDelta, minorClockDifference, compareReports, confirmationReport, roundDelivery, reportStatus };
 });

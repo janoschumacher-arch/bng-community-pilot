@@ -130,7 +130,13 @@ func (c *Controller) roundSeries(q portal.CommunityRequest) CommunityReply {
 	resolver, supported := api.(matchSeriesAPI)
 	resolve := supported && selected.State == "confirmed" && !selected.Tournament && selected.Winner != nil
 	expected, intermediate := link.after(selected)
-	if intermediate {
+	// A friendly has no rated rematch that could prove its last round.
+	// Query only the series ID authenticated while this round was open.
+	friendlyEnd := !intermediate && selected.State == "confirmed" && link.before.Kind == "friendly"
+	if friendlyEnd && (expected.State != "done" || expected.Rated) {
+		return fail("Die Runde hat sich geändert. Prüfe den Serienstand erneut.")
+	}
+	if intermediate || friendlyEnd {
 		series, err = api.RoundSeries(ctx, stored.Token, q.Mode, expected.ID)
 	} else if resolve {
 		series, err = resolver.RoundSeriesForMatch(ctx, stored.Token, seriesSource(selected))
@@ -153,6 +159,11 @@ func (c *Controller) roundSeries(q portal.CommunityRequest) CommunityReply {
 			return fail("Die Runde hat sich geändert. Prüfe den Serienstand erneut.")
 		}
 		data.PreviousRound = true
+	} else if friendlyEnd {
+		after, _ := latestLink.after(latest)
+		if latestLink != link || after != expected || series == nil || *series != expected {
+			return fail("Die Runde hat sich geändert. Prüfe den Serienstand erneut.")
+		}
 	} else if series != nil && series.State == "done" && series.ID != q.ID {
 		if !resolve || !verifiedDecider(selected, series) || !verifiedDecider(latest, series) ||
 			selected.Game != latest.Game || selected.Host != latest.Host || selected.Opponent != latest.Opponent ||
