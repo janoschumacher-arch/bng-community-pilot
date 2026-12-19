@@ -12,6 +12,10 @@ func SupportsTheme(folder, theme string) bool {
 // of an installed profile or a map chosen for another game.
 func RuleDefaults(folder string) []Settings {
 	_, names := catalog(folder)
+	return ruleDefaults(folder, names)
+}
+
+func ruleDefaults(folder string, names []string) []Settings {
 	var defaults []Settings
 	for _, name := range names {
 		p, err := readRules(folder, name, false)

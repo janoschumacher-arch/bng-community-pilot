@@ -26,9 +26,11 @@ type ReportAssignment struct {
 // CommunityRequest is the allowlisted desktop command format. It deliberately
 // has no generic URL, token, access code, chat queue credential or lease.
 type CommunityRequest struct {
-	Slot1           string            `json:"slot1,omitempty"` // Berlin wall clock, only for league-propose.
+	Design          *LeagueDesign     `json:"design,omitempty"` // Explicit local league-save command only.
+	Slot1           string            `json:"slot1,omitempty"`  // Berlin wall clock, only for league-propose.
 	Slot2           string            `json:"slot2,omitempty"`
 	Ref             string            `json:"ref,omitempty"`             // Local session-bound selection. Never forward to the generic API.
+	DecisionRef     string            `json:"decisionRef,omitempty"`     // Portal-issued permission for one bracket decision.
 	AccountRevision uint64            `json:"accountRevision,omitempty"` // Local only, never sent by the generic client.
 	AvatarAccount   string            `json:"avatarAccount,omitempty"`   // Local session binding only.
 	Assignment      *ReportAssignment `json:"assignment,omitempty"`
@@ -47,6 +49,7 @@ type CommunityRequest struct {
 	BestOf          int               `json:"bestOf,omitempty"`
 	Page            int               `json:"page"`
 	Days            int               `json:"days,omitempty"`
+	Rivals          bool              `json:"rivals,omitempty"` // Visitor's head-to-head view, local routing only.
 	Text            string            `json:"text"`
 }
 
@@ -98,19 +101,23 @@ type Profile struct {
 }
 
 type Pairing struct {
-	ID       int64  `json:"id"`
-	Round    int    `json:"round"`
-	Position int    `json:"position"`
-	Guest    string `json:"guest"`
-	Host     string `json:"host"`
-	Winner   string `json:"winner"`
-	Score    string `json:"score"`
-	MatchID  string `json:"matchId"`
-	State    string `json:"state"`
-	Voided   bool   `json:"voided"`
-	Draw     bool   `json:"draw,omitempty"`
-	Decide   bool   `json:"decide"`
-	Reopen   bool   `json:"reopen"`
+	ID              int64            `json:"id"`
+	Round           int              `json:"round"`
+	Position        int              `json:"position"`
+	Guest           string           `json:"guest"`
+	Host            string           `json:"host"`
+	Winner          string           `json:"winner"`
+	Score           string           `json:"score"`
+	MatchID         string           `json:"matchId"`
+	State           string           `json:"state"`
+	Voided          bool             `json:"voided"`
+	Draw            bool             `json:"draw,omitempty"`
+	CompletedSeries *CompletedSeries `json:"completedSeries,omitempty"`
+	SeriesState     string           `json:"seriesState,omitempty"`
+	Annulled        bool             `json:"annulled,omitempty"`
+	DecisionRef     string           `json:"decisionRef,omitempty"`
+	Decide          bool             `json:"decide"`
+	Reopen          bool             `json:"reopen"`
 }
 
 type Tournament struct {
@@ -171,6 +178,8 @@ type TitleMatch struct {
 // Only a single direct response to explicit registration or a pairing-code
 // request may carry Code. Neither snapshots nor background events do.
 type CommunityData struct {
+	LeaguePosts       *LeaguePosts       `json:"leaguePosts,omitempty"`
+	LeagueEditor      *LeagueEditor      `json:"leagueEditor,omitempty"`
 	CanCancelPaired   bool               `json:"canCancelPaired,omitempty"`
 	InterruptPlan     *InterruptPlan     `json:"interruptPlan,omitempty"`
 	Interruption      *Interruption      `json:"interruption,omitempty"`
@@ -219,7 +228,10 @@ func (r CommunityRequest) Public() bool {
 }
 
 func (r CommunityRequest) Valid() bool {
-	if r.Action != "create-cup" && (r.Scoring != "" || r.BestOf != 0) {
+	if r.DecisionRef != "" && !r.validDecisionRef() {
+		return false
+	}
+	if r.Design != nil || r.Rivals || r.Action != "create-cup" && (r.Scoring != "" || r.BestOf != 0) {
 		return false
 	}
 	if r.Slot1 != "" || r.Slot2 != "" || r.Ref != "" || r.Days != 0 || r.AccountRevision != 0 || r.AvatarAccount != "" || r.Assignment != nil || r.Page < 0 || r.Page > 1000000 {
@@ -322,6 +334,8 @@ func (c *Client) Community(ctx context.Context, token string, r CommunityRequest
 	var body any = r
 	if r.Action == "create-cup" {
 		body = r.cupBody()
+	} else if r.DecisionRef != "" {
+		body = r.decisionBody()
 	}
 	answer := communityAnswer{CommunityData: &d}
 	if err := c.call(ctx, http.MethodPost, "/api/client/community", token, body, &answer); err != nil {
@@ -362,7 +376,15 @@ func (c *Client) Community(ctx context.Context, token string, r CommunityRequest
 		!answer.readCup(r, token != "") {
 		return CommunityData{}, c.protocol("ungültige Community-Antwort")
 	}
-	// Only the dedicated authenticated reads can supply these fields.
+	if r.Action == "tournament" {
+		// The public bracket never needs a second, private match object.
+		return CommunityData{Version: d.Version, Action: d.Action, Tournament: d.Tournament}, nil
+	}
+	d.Tournament = nil
+	for i := range d.Tournaments {
+		d.Tournaments[i].Pairs = nil // Lists never carry personal bracket permissions.
+	}
+	d.LeaguePosts, d.LeagueEditor = nil, nil
 	d.LeagueTable, d.LeagueProfile, d.LeagueRecords, d.LeaguePersonal, d.LeagueGame = nil, nil, nil, nil, nil
 	d.TitleSetup, d.TitleMatch, d.Series, d.LeagueTitleResult = nil, nil, nil, nil
 	d.OpenSeries, d.OpenCupSeries, d.PausedSeries, d.ResumedSeries = nil, nil, nil, nil

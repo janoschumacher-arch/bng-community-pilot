@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>BnG Community · Pilot 0.2.47 · P3</title>
+  <title>BnG Community · Pilot 0.2.85 · P4</title>
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="pilot.css">
   <link rel="stylesheet" href="series.css">
@@ -20,7 +20,14 @@
   <script src="series.js" defer></script>
   <script src="room-tools.js" defer></script>
   <script src="network.js" defer></script>
+  <script src="free-play.js" defer></script>
   <script src="library.js" defer></script>
+  <script src="avatar/art.js" defer></script>
+  <script src="league-sections.js" defer></script>
+  <script src="league-shelf.js" defer></script>
+  <script src="league-honors.js" defer></script>
+  <script src="league-editor.js" defer></script>
+  <script src="league-posts.js" defer></script>
   <script src="community.js" defer></script>
   <script src="pilot-info.js" defer></script>
   <script src="app.js" defer></script>
@@ -84,6 +91,38 @@
     </aside>
     <section id="network" data-page="network" aria-label="Netzwerkmenü">
       <div class="notice notice--error" id="net-error" role="alert" hidden></div>
+      <details class="pane net-free" id="free-play">
+        <summary><span class="tape">Freies Spiel</span> <span>Ohne Liga · ohne Konto</span> <strong id="free-state"></strong></summary>
+        <div id="free-players" aria-live="polite"></div>
+        <p class="net-hint" id="free-join" hidden>Die Spielnamen sind ungeprüft. Du wählst nur den Raum.</p>
+        <div class="free-actions" id="free-active" hidden>
+          <strong id="free-point"></strong>
+          <button type="button" class="btn btn--secondary" id="free-stop">Bereitschaft beenden</button>
+        </div>
+        <form id="free-form">
+          <div class="free-actions">
+            <div class="field"><label for="free-name">Dein Name im Spiel</label>
+              <input id="free-name" maxlength="19" required autocomplete="off" spellcheck="false"></div>
+            <button class="btn" id="free-ready" type="submit">Spielbereit melden</button>
+          </div>
+          <details id="free-options">
+            <summary><span id="free-choice">Alle Schemes</span> · <span>Schemes und Treffpunkt wählen</span></summary>
+            <div class="free-fields">
+              <div class="field"><label for="free-schemes">Nur diese Schemes</label>
+                <input id="free-schemes" maxlength="600" list="free-examples" autocomplete="off" placeholder="Alle Schemes" aria-describedby="free-hint">
+                <datalist id="free-examples"></datalist>
+                <select id="free-local" aria-label="Aus meinen Regelprofilen hinzufügen" hidden><option value="">Aus meinen Regelprofilen hinzufügen</option></select>
+                <small id="free-hint">Leer lassen für alle. Eigene Schemes sind willkommen. Trenne bis zu 12 Namen mit Kommas.</small>
+              </div>
+              <div class="field"><label for="free-server">Bevorzugte Lobby</label>
+                <select id="free-server"><option value="ANY">Beide · Treffpunkt vorschlagen</option><option value="FRAG_NET">Frag-Net</option><option value="NETWORKS_333">333networks</option></select>
+              </div>
+            </div>
+          </details>
+          <p class="net-hint">Spielname, Schemes und Treffpunkt sind bis zu 15 Minuten öffentlich. Deine Bereitschaft endet, wenn du JaJoBeJa verlässt, eine Partie hostest oder ihr beitrittst.</p>
+        </form>
+        <p id="free-error" role="alert" hidden></p>
+      </details>
       <aside class="notice session-notice" id="net-cup-target" hidden>
         <div role="status"><strong id="net-cup-place"></strong><span id="net-cup-hint"></span></div>
         <button type="button" class="btn" id="net-cup-join" hidden>Turnierraum betreten</button>
@@ -293,7 +332,8 @@
           </dialog>
           <div id="net-prepare" hidden>
             <div id="net-teams"></div>
-            <form id="net-choose" class="net-line"><select aria-label="Lokales Team" id="net-team"></select><button type="button" class="btn btn--secondary" aria-label="Nächstes Team" id="net-next-team"><span class="ic ic-arrow"></span></button><button id="net-choose-team" class="btn">Wählen</button></form>
+            <form id="net-choose" class="net-line"><select aria-label="Lokales Team" id="net-team" aria-describedby="net-team-preview"></select><button type="button" class="btn btn--secondary" aria-label="Nächstes Team" id="net-next-team"><span class="ic ic-arrow"></span></button><button id="net-choose-team" class="btn">Wählen</button></form>
+            <div id="net-team-preview" role="status" aria-atomic="true" hidden></div>
             <img id="net-preview" alt="Vorschau der Spielfläche" hidden>
             <small id="net-preview-status" role="status" hidden></small>
             <div class="net-line" id="net-rules"></div>
@@ -443,7 +483,7 @@
       <section id="pilot-info" class="pane pane--wide" aria-labelledby="pilot-info-title">
         <div class="pane__head">
           <h2 class="tape" id="pilot-info-title">Info</h2>
-          <strong id="pilot-build">BnG Community · Pilot 0.2.47 · P3</strong>
+          <strong id="pilot-build">BnG Community · Pilot 0.2.85 · P4</strong>
         </div>
         <p>Beim Start prüft der Client das Portal und kann deine gespeicherte Anmeldung wiederherstellen. Die Datenschutzhinweise findest du unter docs/PRIVACY.md im Downloadpaket.</p>
         <label><input id="auto-portal" type="checkbox"> <span>Portal beim Start automatisch verbinden</span></label>
@@ -466,7 +506,8 @@
     </div>
     <div class="board desktop-board" data-page="matches" hidden>
       <section id="create-panel" class="pane" aria-labelledby="create-title">
-        <div class="pane__head"><h2 id="create-title" class="tape">Neue Begegnung</h2><span class="tag">Einladung</span></div>
+        <div class="pane__head"><h2 id="create-title" class="tape">Neue Begegnung</h2><span class="tag" id="create-tag">Einladung</span>
+          <button type="button" class="btn btn--secondary btn--small" id="close-friendly" hidden>Entwurf schließen</button></div>
         <p class="pane__intro" id="create-intro">Der Gastgeber meldet das Ergebnis. Du bestätigst es als Gast.<span id="create-series" hidden> Zwei Siege entscheiden die Serie.</span></p>
         <form id="create-form" class="form portal-form">
           <div class="field field--wide"><label for="create-opponent">Gegner</label><input id="create-opponent" list="opponent-options" required autocomplete="off" placeholder="Name aus der Liste oder manuell"><datalist id="opponent-options"></datalist></div>
@@ -475,7 +516,9 @@
           <div class="field"><label for="create-server">Server</label><select id="create-server"><option value="FRAG_NET">Frag-Net</option><option value="NETWORKS_333">333networks</option></select></div>
           <div class="field"><label for="create-room">Raum</label><input id="create-room" required autocomplete="off" placeholder="Spielraum"></div>
           <p id="create-note" class="field--wide" role="status" hidden></p>
-          <div class="actions field--wide"><button id="create-button" class="btn" type="submit" aria-describedby="create-note"><span class="ic ic-arrow" aria-hidden="true"></span><span id="create-label">Begegnung erstellen</span></button></div>
+          <div class="actions field--wide">
+            <label class="friendly-choice"><input type="checkbox" id="create-friendly" aria-describedby="create-note"> <span>Freundschaftsspiel ohne Wertung</span></label>
+            <button id="create-button" class="btn" type="submit" aria-describedby="create-note"><span class="ic ic-arrow" aria-hidden="true"></span><span id="create-label">Begegnung erstellen</span></button></div>
         </form>
       </section>
 
@@ -561,7 +604,7 @@
   <footer class="site-foot">
     <img class="site-foot__worm" src="assets/worm-red.svg" alt="">
     <div class="site-foot__body"><div class="wrap site-foot__inner">
-      <p class="site-foot__title">BnG Community · Pilot 0.2.47 · P3</p>
+      <p class="site-foot__title">BnG Community · Pilot 0.2.85 · P4</p>
       <button class="btn btn--secondary btn--small" id="diagnostics-link" type="button" aria-controls="pilot-info">Hilfe &amp; Diagnose</button>
     </div></div>
   </footer>

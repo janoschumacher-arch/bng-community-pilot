@@ -1,4 +1,19 @@
-# BnG Community · Pilot 0.2.47 · P3
+# BnG Community · Pilot 0.2.85 · P4
+
+Windows x64 · 19 December 2026 · v0.2.85-community.pilot.4
+
+* **Unrated friendlies.** Invite a player to a single game or a best-of-three. After a confirmed friendly, **New friendly** fills in a draft. Both players can review the previous result. Only the next guest sends the invitation.
+* **Finding a game.** Share your availability for up to 15 minutes. For a portal match, post, renew or withdraw your own request from the room. A compatible portal checks for changes made on another device before saving.
+* **Invitations and series.** Check for an existing invitation after an interrupted reply. Choose whether to continue a series, request a linked league rematch or invite the same player to a separate match.
+* **Guest decisions.** Review the latest host and guest reports. If the reports change during confirmation, refresh the match and check again. A missing receipt triggers a read of the match list without repeating the decision.
+* **Profiles.** Open a profile from either name on a match. Preview your public sections, manage posts and check the trophy cabinet. Return to the match to see the latest reports.
+* **Android pairing.** Resume an eligible BnG round from **Open series** and check whether the host has paired. Use the match code for the current round only.
+
+These features require the corresponding portal support and permissions. An unavailable friendly request never becomes a regular invitation automatically. The client and its native helper are unsigned. Check the release-specific review for test coverage. Local checks cannot establish public server availability.
+
+Keep the verified [P3 release](https://github.com/janoschumacher-arch/bng-community-pilot/releases/tag/v0.2.47-community.pilot.3) and its profile backup. See the [player guide](docs/PLAYER-GUIDE.md#update-and-return-to-an-earlier-version) before going back.
+
+## BnG Community · Pilot 0.2.47 · P3
 
 Windows x64 · 18 December 2026 · v0.2.47-community.pilot.3
 

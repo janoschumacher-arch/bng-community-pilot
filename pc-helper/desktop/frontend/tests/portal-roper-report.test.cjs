@@ -69,8 +69,15 @@ async function desktop(t,row=match,local=result,reports=[]){
         return new Promise(resolve=>{lab.finish=()=>resolve({data:{action:"manual",id:match.id,version:1}});});
       }
     };
-    for(const method of ["Refresh","StartObservation","OpenMatch","ClaimHost","Decision","Rematch","LinkedRematch"])
-      bridge[method]=async(...args)=>{lab.calls.push([method,...args]);return home();};
+    for(const method of ["Refresh","StartObservation","OpenMatch","ClaimHost","Decision","ReviewGuest","Rematch","LinkedRematch"])
+      bridge[method]=async(...args)=>{
+        lab.calls.push([method,...args]);
+        if((method==="ReviewGuest" || method==="Decision") && lab.holdDecision){
+          const reply=home();
+          return new Promise(resolve=>{lab.resolveDecision=patch=>resolve({...reply,...patch});});
+        }
+        return home();
+      };
     window.go={main:{Bridge:bridge}};
   },{auth,match:row,result:local,lobby,reports});
   await page.goto(origin+"/index.html");
@@ -96,6 +103,27 @@ async function desktop(t,row=match,local=result,reports=[]){
   }
   return {page,panel,dialog,trigger,send,winner,duration,publish,set,log,open};
 }
+
+test("Result control opens one manual report after a Home refresh without submitting it",config,async t=>{
+  const {page,trigger,dialog,publish,log}=await desktop(t);
+  await trigger.focus();
+  await trigger.scrollIntoViewIfNeeded();
+  const old=await trigger.elementHandle(),rect=await trigger.boundingBox();
+  await page.mouse.move(rect.x+rect.width/2,rect.y+rect.height/2);
+  await page.mouse.down();
+  await publish({matches:[{...match}]},{lobby:{...lobby,players:lobby.players.toReversed()}});
+  await page.mouse.up();
+  assert.ok(await old.evaluate(b=>b.isConnected));
+  assert.ok(await dialog.isVisible());
+  assert.equal(await dialog.locator("#net-report-game").innerText(),match.game);
+  assert.deepEqual(await log(),empty);
+  await page.keyboard.press("Escape");
+  await publish({}, {result:{...result,seconds:result.seconds+1}});
+  assert.equal(await old.evaluate(b=>b.isConnected),false);
+  await old.evaluate(b=>b.click());
+  assert.ok(await dialog.isHidden());
+  assert.deepEqual(await log(),empty);
+});
 
 for(const [side,choice,seconds] of [["android","Nora gewinnt",75],["pc","Paul gewinnt",0],["draw","Remis",86400]]){
   test("Roper host explicitly chooses "+side+" and submits the edited time exactly once",config,async t=>{
@@ -268,6 +296,10 @@ const hostTime="Bei Bestätigung zählt die Zeit des Gastgebers · 73 s";
 const conflict="Dein lokales Ergebnis weicht von der Gastgebermeldung ab.";
 const agreement="Ergebnis und Spielzeit stimmen überein.";
 const confirm=panel=>button(panel,"Ergebnis bestätigen");
+const guestDecision=(row,action="confirm")=>["ReviewGuest",row.id,action,{
+  accountRevision:auth.accountRevision,game:row.game,winner:row.winner,seconds:row.seconds,
+  pcWinner:row.pcWinner,pcSeconds:row.pcSeconds
+}];
 
 async function review(t,row=reported,local=guestResult,reports=[]){
   const ui=await desktop(t,row,local,reports);
@@ -342,7 +374,7 @@ test("A Roper cup report already available in details can be reviewed while Home
   assert.equal(accepted.prompts.length,1);
   assert.ok(accepted.prompts[0].includes(hostTime));
   assert.ok(accepted.prompts[0].includes(localScore));
-  assert.deepEqual(accepted.calls.filter(([method])=>method!=="Community"),[["Decision",id,"confirm"]]);
+  assert.deepEqual(accepted.calls.filter(([method])=>method!=="Community"),[guestDecision(detail)]);
   for(const [method,q] of accepted.calls)if(method==="Community")assert.equal(q.action,"match");
 });
 
@@ -432,6 +464,154 @@ const bng={...reported,game:"BnG C123456789",mode:"bng",room:"Cups1",
 const bngResult={...guestResult,matchMode:bng.mode,matchGame:bng.game,matchRoom:bng.room,lobbyServer:bng.server};
 const guestConflict="Dein lokales Ergebnis weicht von der Gastmeldung ab.";
 
+// Neither the older Home card nor the client's own clock is the report
+// that the player sees in the detail when the question opens.
+for(const action of ["confirm","dispute"])test("N383: "+action+" uses both displayed reports while Home still says paired",config,async t=>{
+  const detail={...bng,pcSeconds:72,pcReport:"Nora gewinnt · 72 s"};
+  const paired={...detail,state:"paired",stateText:"Gekoppelt",actions:["observe","cancel"],
+    winner:null,seconds:null,pcWinner:null,pcSeconds:null,hostReport:"Noch keine Meldung",pcReport:"Noch keine Meldung"};
+  const {body,inspect,log,set}=await review(t,paired,bngResult);
+  await inspect(detail);
+  const text=await body.innerText();
+  for(const value of ["73 s","72 s",localScore])assert.ok(text.includes(value),text);
+  assert.deepEqual(await log(),{calls:reads,prompts:[]});
+  await set({approve:true});
+  const control=action==="confirm"?confirm(body):button(body,"Widersprechen");
+  await control.evaluate(b=>{b.click();b.click();});
+  const accepted=await log();
+  assert.equal(accepted.prompts.length,1);
+  assert.deepEqual(accepted.calls.filter(([method])=>method!=="Community"),[guestDecision(detail,action)]);
+  for(const [method,q] of accepted.calls)if(method==="Community")assert.equal(q.action,"match");
+});
+
+const lateNotice="Die Gastmeldung ist inzwischen eingetroffen. Prüfe beide Meldungen und entscheide erneut.";
+const takeoverNotice="Der Gastgeber hat die Partie inzwischen übernommen. Die Begegnung bleibt bestehen.";
+for(const action of ["confirm","dispute"])test("N386: a late report updates the open guest detail after "+action,config,async t=>{
+  const {page,body,inspect,set,log}=await review(t);
+  await inspect();
+  await log();
+  await set({approve:true,holdDecision:true});
+  const control=action==="confirm"?confirm(body):button(body,"Widersprechen");
+  const prior=await control.elementHandle();
+  await control.focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(()=>!!window.lab.resolveDecision);
+  const row={...reported,pcWinner:"android",pcSeconds:74,reviewNotice:lateNotice};
+  await page.evaluate(m=>window.lab.resolveDecision({matches:[m],error:"Aktion nicht ausgeführt."}),row);
+  const next=body.locator(".match-review-notice[role=status]");
+  await next.waitFor();
+  assert.equal(await next.textContent(),lateNotice);
+  assert.equal(await body.getByText("Gast · Paul gewinnt · 74 s",{exact:true}).count(),1);
+  assert.equal(await body.getByText("Gastgeber · Nora gewinnt · 73 s",{exact:true}).count(),1);
+  await body.getByText("Die Ergebnisse widersprechen sich. Prüfe beide Meldungen.",{exact:true}).waitFor();
+  assert.equal(await confirm(body).count(),0);
+  assert.equal(await button(body,"Widersprechen").count(),0);
+  const refresh=button(body,"Aktualisieren");
+  assert.ok(await refresh.evaluate(b=>document.activeElement===b));
+  await prior.evaluate(b=>b.click());
+  const trace=await log();
+  assert.equal(trace.prompts.length,1);
+  assert.deepEqual(trace.calls,[guestDecision(reported,action)]);
+  await set({detail:row,holdDecision:false});
+  await refresh.click();
+  await confirm(body).waitFor();
+  assert.equal(await next.count(),0);
+  assert.deepEqual((await log()).calls,[["Refresh"],["Community",{action:"match",id}]]);
+  await confirm(body).click();
+  assert.deepEqual((await log()).calls[0],guestDecision(row));
+});
+
+for(const mode of ["bng","roper"])test("N386: one late takeover retires the reservation in "+mode,config,async t=>{
+  const row={...(mode==="bng"?bng:reported),state:"reserved",actions:["cancel"],
+    winner:null,seconds:null,pcWinner:null,pcSeconds:null,hostReport:"Noch keine Meldung",pcReport:"Noch keine Meldung"};
+  const {page,body,home,inspect,log,set}=await review(t,row,null);
+  await home();
+  await inspect();
+  await log();
+  await set({approve:true,holdDecision:true});
+  const cancel=button(body,"Absagen");
+  const old=await cancel.elementHandle();
+  await cancel.focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(()=>!!window.lab.resolveDecision);
+  await page.evaluate(m=>window.lab.resolveDecision({matches:[m],error:"Aktion nicht ausgeführt."}),
+    {...row,state:"paired",reviewNotice:takeoverNotice});
+  await body.getByText(takeoverNotice,{exact:true}).waitFor();
+  assert.equal(await cancel.count(),0);
+  assert.equal(await button(body,"Android-Matchcode anzeigen").count(),0);
+  assert.equal(await body.getByText("Gekoppelt",{exact:true}).count(),1);
+  await old.evaluate(b=>b.click());
+  assert.deepEqual((await log()).calls,[["Decision",id,"cancel","reserved",auth.accountRevision]]);
+});
+
+test("N386: duplicate or unrelated Home cards cannot supply a detail notice",config,async t=>{
+  const {page,body,inspect,set,log}=await review(t);
+  const fresh={...reported,reviewNotice:lateNotice,pcWinner:"android",pcSeconds:74};
+  await inspect();
+  for(const matches of [[fresh,fresh],[{...fresh,game:"Roper 0000000000"}],[{...fresh,id:other}]]){
+    await set({approve:true,holdDecision:true});
+    await confirm(body).click();
+    await page.waitForFunction(()=>!!window.lab.resolveDecision);
+    await page.evaluate(ms=>{
+      window.lab.resolveDecision({matches:ms,error:"Aktion nicht ausgeführt."});
+      delete window.lab.resolveDecision;
+    },matches);
+    await body.getByText("Bitte prüfe die Begegnung erneut.",{exact:true}).waitFor();
+    assert.equal(await body.getByText(lateNotice,{exact:true}).count(),0);
+    assert.equal(await body.getByText("Gast · Paul gewinnt · 74 s",{exact:true}).count(),0);
+    assert.equal(await confirm(body).count(),0);
+    assert.equal((await log()).calls.filter(([m])=>m==="ReviewGuest").length,1);
+    await button(body,"Aktualisieren").click();
+    await confirm(body).waitFor();
+  }
+});
+
+// N381. A competing session may already have decided, or Home may be
+// unavailable. The previous detail must never authorize a second click.
+for(const [row,local,action,state,label] of [
+  [reported,guestResult,"confirm","disputed","Widersprochen"],
+  [bng,bngResult,"dispute","confirmed","Runde bestätigt"],
+  [reported,guestResult,"confirm","reported","Aktualisiere die Begegnungen, bevor du erneut entscheidest."]
+])test("N381: retire both guest actions after "+action+" returns "+state,config,async t=>{
+  const {page,body,inspect,set,log}=await review(t,row,local);
+  await inspect();
+  assert.deepEqual(await log(),{calls:reads,prompts:[]});
+  await set({approve:true,holdDecision:true});
+  const dispute=button(body,"Widersprechen"),refresh=button(body,"Aktualisieren");
+  const controls=[await confirm(body).elementHandle(),await dispute.elementHandle()];
+  await (action==="confirm"?confirm(body):dispute).focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(()=>!!window.lab.resolveDecision);
+  const reply={...row,state,actions:[],reviewNotice:state==="reported"?label:""};
+  await page.evaluate(m=>window.lab.resolveDecision({matches:[m],error:"Aktion nicht ausgeführt."}),reply);
+  await body.getByText(label,{exact:true}).waitFor();
+  assert.equal(await confirm(body).count(),0);
+  assert.equal(await dispute.count(),0);
+  assert.ok(await refresh.evaluate(b=>document.activeElement===b));
+  for(const old of controls)await old.evaluate(b=>b.click());
+  const trace=await log();
+  assert.equal(trace.prompts.length,1);
+  assert.deepEqual(trace.calls,[guestDecision(row,action)]);
+  if(state==="reported"){
+    await refresh.click();
+    await confirm(body).waitFor();
+    assert.deepEqual(await log(),{calls:[["Refresh"],["Community",{action:"match",id}]],prompts:[]});
+  }
+});
+
+test("N381: a late guest decision cannot reopen a different account's details",config,async t=>{
+  const {page,body,inspect,set,update,log}=await review(t);
+  await inspect();
+  await set({approve:true,holdDecision:true});
+  await confirm(body).click();
+  await page.waitForFunction(()=>!!window.lab.resolveDecision);
+  await update({auth:{...auth,accountRevision:10,player:"Mira"},matches:[]});
+  await page.evaluate(()=>window.lab.resolveDecision({error:"Aktion nicht ausgeführt."}));
+  await body.getByText("Angemeldet als Mira",{exact:true}).waitFor();
+  assert.doesNotMatch(await body.innerText(),/Nora|Paul|Roper|Widersprechen|Ergebnis bestätigen/);
+  assert.deepEqual((await log()).calls,[...reads,guestDecision(reported)]);
+});
+
 test("BnG guests can read both times and the warning in every desktop language at 1280 × 720",config,async t=>{
   const {page,home,card,network,log}=await review(t,bng,bngResult);
   await page.setViewportSize({width:1280,height:720});
@@ -514,7 +694,7 @@ test("A BnG cup detail can lead Home, then receive exactly one explicit guest de
   const accepted=await log();
   assert.equal(accepted.prompts.length,1);
   for(const line of [localScore,hostTime,detail.game])assert.ok(accepted.prompts[0].includes(line));
-  assert.deepEqual(accepted.calls.filter(([method])=>method!=="Community"),[["Decision",id,"confirm"]]);
+  assert.deepEqual(accepted.calls.filter(([method])=>method!=="Community"),[guestDecision(detail)]);
   for(const [method,q] of accepted.calls)if(method==="Community")assert.equal(q.action,"match");
 });
 
@@ -668,7 +848,7 @@ test("A saved BnG comparison cannot enable direct in-game consent or invent a lo
   const trace=await log();
   assert.equal(trace.prompts.length,1);
   assert.ok(trace.prompts[0].includes(savedLabel+"Nora gewinnt · 73 s"));
-  assert.deepEqual(trace.calls,[["Decision",id,"confirm"]]);
+  assert.deepEqual(trace.calls,[guestDecision(bng)]);
 });
 
 test("A restarted guest cannot confirm a stale comparison after a report or account change",config,async t=>{

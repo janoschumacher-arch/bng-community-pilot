@@ -23,6 +23,11 @@ const roper={...match,mode:"roper",game:"Roper C123456789",room:"Seil",server:"N
   pcWinner:null,pcSeconds:null,pcReport:"Noch keine Meldung"};
 const roperResult={...result,lobbyServer:roper.server,matchMode:roper.mode,matchGame:roper.game,matchRoom:roper.room};
 
+function reviewCall(row,action){
+  const {game,winner,seconds,pcWinner,pcSeconds}=row;
+  return ["ReviewGuest",row.id,action,{accountRevision:auth.accountRevision,game,winner,seconds,pcWinner,pcSeconds}];
+}
+
 // Use local desktop assets and independent controller/network event streams.
 // No lobby, games, portal, or real Wails bridge.
 async function desktop(t){
@@ -60,12 +65,12 @@ async function desktop(t){
         if(q.action!=="snapshot")lab.calls.push(["Network",q]);
         return idle;
       },
-      Decision:(...args)=>{
-        lab.calls.push(["Decision",...args]);
+      ReviewGuest:(...args)=>{
+        lab.calls.push(["ReviewGuest",...args]);
         return new Promise(resolve=>{lab.finish=patch=>resolve(home(patch));});
       }
     };
-    for(const method of ["Refresh","StartObservation","Community","OpenMatch","ClaimHost","Rematch","LinkedRematch"])
+    for(const method of ["Refresh","Decision","StartObservation","Community","OpenMatch","ClaimHost","Rematch","LinkedRematch"])
       bridge[method]=async(...args)=>{lab.calls.push([method,...args]);return home();};
     window.go={main:{Bridge:bridge}};
   },{auth,match,result});
@@ -108,13 +113,13 @@ for(const source of [match,roper])for(const outcome of ["pc","android"]){
     assert.ok(await button.isEnabled() && await panel.isVisible());
     await set({approve:true});
     // Repeated keyboard activation plus the second physical click while
-    // Decision is in flight must not open another prompt or repeat the POST.
+    // ReviewGuest is in flight must not open another prompt or repeat the POST.
     const original=await button.elementHandle();
     await original.evaluate(b=>{
       b.click(); b.click();
       b.dispatchEvent(new MouseEvent("click",{bubbles:true,detail:2}));
     });
-    assert.deepEqual(await log(),{prompts:[question],calls:[["Decision",id,"confirm"]]});
+    assert.deepEqual(await log(),{prompts:[question],calls:[reviewCall(row,"confirm")]});
     await page.evaluate(m=>window.lab.finish({matches:[m]}),{...row,state:"confirmed",stateText:"Bestätigt",actions:[]});
     await panel.getByText("Runde bestätigt",{exact:true}).waitFor();
     assert.ok(await panel.isVisible() && await button.isHidden());
@@ -124,6 +129,131 @@ for(const source of [match,roper])for(const outcome of ["pc","android"]){
     assert.deepEqual(await log(),{calls:[],prompts:[]});
   });
 }
+
+for(const [action,label] of [["confirm","Ergebnis bestätigen"],["dispute","Widerspruch einlegen"]]){
+  test("N383: "+action+" from the matches list carries the displayed reports and account",config,async t=>{
+    const {page,publish,set,log}=await desktop(t);
+    const row={...match,id:other,game:"BnG A123456789",winner:"draw",seconds:0,pcWinner:"pc",pcSeconds:1,
+      hostReport:"Remis · 0 s",pcReport:"Nora · 1 s"};
+    await publish({matches:[row],auth:{...auth,accountRevision:12}});
+    await page.locator('[data-view="matches"]').click();
+    const button=page.locator("#match-list").getByRole("button",{name:label,exact:true});
+    await set({approve:true});
+    await button.click();
+    const trace=await log();
+    assert.equal(trace.prompts.length,1);
+    assert.deepEqual(trace.calls,[["ReviewGuest",other,action,{accountRevision:12,game:row.game,
+      winner:"draw",seconds:0,pcWinner:"pc",pcSeconds:1}]]);
+    await page.evaluate(auth=>window.lab.finish({matches:[],auth}),{...auth,accountRevision:12});
+    await button.waitFor({state:"hidden"});
+  });
+}
+
+test("Late guest report explains the rejected decision on just the affected match and network result",config,async t=>{
+  const {page,publish,set,log,panel}=await desktop(t);
+  const reviewNotice="Die Gastmeldung ist inzwischen eingetroffen. Prüfe beide Meldungen und entscheide erneut.";
+  const original={...match,pcWinner:null,pcSeconds:null,pcReport:"Noch keine Meldung"};
+  const similar={...match,id:other,game:"BnG A123456789"};
+  await publish({matches:[original,similar]});
+  await page.locator('[data-view="matches"]').click();
+  const card=page.locator("#match-list .match-card").filter({hasText:match.game});
+  const notice=card.locator(".match-review-notice[role=status]");
+  const confirm=card.getByRole("button",{name:"Ergebnis bestätigen",exact:true});
+  await set({approve:true});
+  await confirm.click();
+  const sent=await log();
+  assert.deepEqual(sent.calls,[reviewCall(original,"confirm")]);
+  assert.equal(sent.prompts.length,1);
+  const updated={...match,reviewNotice};
+  await page.evaluate(matches=>window.lab.finish({matches,error:"Aktion nicht ausgeführt."}),[similar,updated]);
+  await notice.waitFor();
+  assert.equal(await notice.innerText(),reviewNotice);
+  assert.equal(await page.locator(".match-review-notice:visible").count(),1);
+  assert.ok(await confirm.isEnabled());
+  assert.deepEqual(await card.locator(".report-card p").allTextContents(),[match.hostReport,match.pcReport]);
+  await page.locator('[data-view="network"]').click();
+  const resultNotice=panel.locator(".net-reports .match-review-notice[role=status]");
+  assert.equal(await resultNotice.innerText(),reviewNotice);
+  assert.ok(await resultNotice.isVisible()&&await notice.isHidden());
+  assert.ok(!(await page.locator("#net-error").textContent()).includes(reviewNotice));
+  await publish({matches:[similar,match]});
+  assert.equal(await page.locator(".match-review-notice").count(),0);
+  assert.deepEqual(await log(),{calls:[],prompts:[]});
+});
+
+test("N386: the guest notice fits on each affected surface in all five languages",config,async t=>{
+  const {page,publish,log}=await desktop(t);
+  const card=page.locator("#match-list .match-card"), resultPanel=page.locator("#net-result .net-reports");
+  for(const [lang,report,taken] of [
+    ["de","Die Gastmeldung ist inzwischen eingetroffen.","Der Gastgeber hat die Partie inzwischen übernommen."],
+    ["en","The guest’s report has arrived.","The host has taken over the game."],
+    ["pl","Nadeszło zgłoszenie gościa.","Gospodarz przejął grę."],
+    ["es","Ha llegado el informe del invitado.","El anfitrión ha asumido la partida."],
+    ["fr","La déclaration de l’invité est arrivée.","L’hôte a pris en charge la partie."]
+  ]){
+    await page.evaluate(code=>localStorage.setItem("bng.desktop.language",code),lang);
+    await page.reload();
+    await page.evaluate(()=>document.fonts.ready);
+    for(const width of [1280,480]){
+      await page.setViewportSize({width,height:width===1280?720:900});
+      const check=async(surface,label,name)=>{
+        const notice=surface.locator(".match-review-notice[role=status]");
+        await notice.waitFor();
+        assert.ok((await notice.innerText()).startsWith(label),lang);
+        assert.equal(await page.locator(".match-review-notice:visible").count(),1);
+        for(const area of [surface,notice])
+          assert.ok(await area.evaluate(el=>el.scrollWidth<=el.clientWidth+1),lang+" "+name+" "+width);
+        if(process.env.BNG_TEST_SCREENSHOTS && width===1280)
+          await surface.screenshot({path:path.join(process.env.BNG_TEST_SCREENSHOTS,"N386-"+name+"-"+lang+".png"),animations:"disabled"});
+      };
+      await publish({matches:[{...match,reviewNotice:"Die Gastmeldung ist inzwischen eingetroffen. Prüfe beide Meldungen und entscheide erneut."}]});
+      await page.locator('[data-view="network"]').click();
+      await check(resultPanel,report,"Network");
+      await page.locator('[data-view="matches"]').click();
+      await check(card,report,"Match");
+      await publish({matches:[{...match,state:"paired",stateText:"Gekoppelt",actions:[],winner:null,seconds:null,
+        pcWinner:null,pcSeconds:null,hostReport:"Noch keine Meldung",pcReport:"Noch keine Meldung",
+        reviewNotice:"Der Gastgeber hat die Partie inzwischen übernommen. Die Begegnung bleibt bestehen."}]});
+      await check(card,taken,"Takeover");
+      assert.deepEqual(await log(),{calls:[],prompts:[]});
+    }
+  }
+});
+
+test("Host takeover and offline warnings stay on verified guest cards without decision buttons",config,async t=>{
+  const {page,publish,log}=await desktop(t);
+  const takeover="Der Gastgeber hat die Partie inzwischen übernommen. Die Begegnung bleibt bestehen.";
+  const refresh="Aktualisiere die Begegnungen, bevor du erneut entscheidest.";
+  const receipt="Keine Quittung für die Entscheidung. Prüfe den Rundenstatus.";
+  const row={...match,state:"paired",stateText:"Gekoppelt",winner:null,seconds:null,pcWinner:null,pcSeconds:null,
+    hostReport:"Noch keine Meldung",pcReport:"Noch keine Meldung",actions:[],reviewNotice:takeover};
+  await page.locator('[data-view="matches"]').click();
+  const list=page.locator("#match-list"),notice=list.locator(".match-review-notice[role=status]");
+  await publish({matches:[row]});
+  assert.equal(await notice.innerText(),takeover);
+  assert.equal(await list.getByRole("button",{name:"Begegnung absagen"}).count(),0);
+  for(const reviewNotice of [refresh,receipt]){
+    const warning={...match,actions:[],reviewNotice};
+    await publish({matches:[warning],error:reviewNotice});
+    assert.equal(await notice.innerText(),reviewNotice);
+    assert.equal(await list.getByRole("button",{name:"Ergebnis bestätigen"}).count(),0);
+    assert.equal(await page.locator("#error").isVisible(),false);
+    await page.locator('[data-view="network"]').click();
+    assert.equal(await page.locator("#net-result .match-review-notice").innerText(),reviewNotice);
+    await page.locator('[data-view="matches"]').click();
+  }
+  for(const invalid of [{role:"host"},{id:""},{game:""},{room:""},{opponent:"Other"},{host:auth.player},{server:"?"}]){
+    await publish({matches:[{...row,...invalid}]});
+    assert.equal(await notice.count(),0);
+  }
+  await publish({matches:[row,row]});
+  assert.equal(await notice.count(),0);
+  for(const change of [{accountRevision:0},{sessionIssue:"check"},{signedIn:false},{player:"Other"}]){
+    await publish({matches:[row],auth:{...auth,...change}});
+    assert.equal(await notice.count(),0);
+  }
+  assert.deepEqual(await log(),{calls:[],prompts:[]});
+});
 
 test("Roper guests see both clocks and explicitly accept the host time up to five seconds apart",config,async t=>{
   const {page,button,panel,show,review,compare,dialog,set,log}=await timeReview(t);
@@ -149,7 +279,7 @@ test("Roper guests see both clocks and explicitly accept the host time up to fiv
   await button.evaluate(b=>{b.click();b.click();});
   const accepted=await log();
   assert.equal(accepted.prompts.length,1);
-  assert.deepEqual(accepted.calls,[["Decision",id,"confirm"]]);
+  assert.deepEqual(accepted.calls,[reviewCall({...roper,winner:"android",seconds:78},"confirm")]);
   await page.evaluate(m=>window.lab.finish({matches:[m]}),{...roper,winner:"android",seconds:78,
     hostReport:"Paul gewinnt · 78 s",state:"confirmed",stateText:"Bestätigt",actions:[]});
   await panel.getByText("Runde bestätigt",{exact:true}).waitFor();
@@ -366,7 +496,7 @@ test("Small BnG clock differences keep both readings and use normal guest consen
   await button.evaluate(b=>{b.click();b.click();});
   const accepted=await log();
   assert.equal(accepted.prompts.length,1);
-  assert.deepEqual(accepted.calls,[["Decision",id,"confirm"]]);
+  assert.deepEqual(accepted.calls,[reviewCall(round.row,"confirm")]);
   await page.evaluate(m=>window.lab.finish({matches:[m]}),{...round.row,state:"confirmed",actions:[]});
   await button.waitFor({state:"hidden"});
 });
@@ -401,7 +531,7 @@ for(const decision of ["confirm","dispute"]){
     await set({approve:true});
     const original=await ui[decision].elementHandle();
     await original.evaluate(b=>{b.click();b.click();});
-    assert.deepEqual(await log(),{calls:[["Decision",id,decision]],prompts:denied.prompts});
+    assert.deepEqual(await log(),{calls:[reviewCall(row,decision)],prompts:denied.prompts});
     await page.evaluate(m=>window.lab.finish({matches:[m]}),{...row,
       state:decision==="confirm"?"confirmed":"disputed",actions:[]});
     await dialog.waitFor({state:"hidden"});
@@ -437,7 +567,7 @@ for(const decision of ["confirm","dispute"]){
     if(await dialog.isHidden())await open();
     await set({approve:true});
     await ui[decision].evaluate(b=>{b.click();b.click();});
-    assert.deepEqual(await log(),{prompts:denied.prompts,calls:[["Decision",id,decision]]});
+    assert.deepEqual(await log(),{prompts:denied.prompts,calls:[reviewCall(round.row,decision)]});
     await page.evaluate(m=>window.lab.finish({matches:[m]}),{...round.row,
       state:decision==="confirm"?"confirmed":"disputed",actions:[]});
     await dialog.waitFor({state:"hidden"});

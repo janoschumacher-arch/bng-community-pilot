@@ -28,6 +28,7 @@ type Session struct {
 	stage            phase
 	host, guest      player
 	local            []team
+	voices           map[string]string
 	teams            []team // authoritative confirmation order
 	requested        *team
 	reopenedChoices  []team // guest choices which crossed an unlock on this connection
@@ -43,6 +44,7 @@ type Session struct {
 	level            landscape
 	preview, profile string
 	maps, profiles   []string
+	defaults         []Settings
 	labels           map[[32]byte]string
 	pilot            setup
 	prepared, round  *Round
@@ -89,6 +91,7 @@ func New(cfg Config) (*Session, error) {
 	if len(s.local) == 0 {
 		return nil, errors.New("Erstelle zuerst ein lokales Team.")
 	}
+	s.voices = teamVoices(cfg.GameFolder, s.local)
 	if cfg.MultiTeam {
 		if err := checkMultiTeams(s.local); err != nil {
 			return nil, err
@@ -142,6 +145,9 @@ func New(cfg Config) (*Session, error) {
 				return nil, err
 			}
 			s.apply(p)
+			// Resolve only the profiles offered to this host, once per setup.
+			// Never read the installation on each chat or readiness update.
+			s.defaults = ruleDefaults(cfg.GameFolder, s.profiles)
 		}
 	} else {
 		if !cfg.Ranked {
@@ -214,10 +220,11 @@ func (s *Session) Snapshot() Snapshot {
 		CanStart:     s.cfg.Hosting && s.stage == forming && s.complete() && s.guestAgrees(),
 		CanConfigure: s.cfg.Hosting && !s.cfg.Ranked && (s.stage == forming || s.stage == dismissing),
 		Starting:     s.stage >= checking && s.stage <= launched, Teams: teamNames(s.local),
-		Maps: slices.Clone(s.maps), Profiles: slices.Clone(s.profiles),
+		Maps: slices.Clone(s.maps), Profiles: slices.Clone(s.profiles), Defaults: slices.Clone(s.defaults),
 		Profile: s.profile, Map: s.level.name, MapKey: s.level.key, Preview: s.preview, Worms: int(s.slots[3]),
 	}
 	s.consentView(&v)
+	v.previewChoices(s.local, s.voices)
 	if len(s.options) == optionsBytes {
 		v.RoundMinutes = int(le.Uint32(s.options))
 		v.TurnSeconds = int(le.Uint32(s.options[4:]))

@@ -15,16 +15,22 @@ import (
 // Explicit public projection of the authenticated response. Profile editing,
 // hidden biographies, drafts and numeric identifiers stay outside Wails.
 type LeagueProfile struct {
-	Mode       string        `json:"mode"`
-	Name       string        `json:"name"`
-	Champion   bool          `json:"champion"`
-	Motto      string        `json:"motto"`
-	Bio        string        `json:"bio"`
-	Banner     string        `json:"banner"`
-	Accent     string        `json:"accent"`
-	Stats      LeagueStats   `json:"stats"`
-	History    LeagueHistory `json:"history"`
-	Comparison *LeagueRecord `json:"comparison,omitempty"`
+	Mode          string              `json:"mode"`
+	Name          string              `json:"name"`
+	Champion      bool                `json:"champion"`
+	Motto         string              `json:"motto"`
+	Bio           string              `json:"bio"`
+	Banner        string              `json:"banner"`
+	Accent        string              `json:"accent"`
+	Stats         LeagueStats         `json:"stats"`
+	History       LeagueHistory       `json:"history"`
+	Comparison    *LeagueRecord       `json:"comparison,omitempty"`
+	Rivals        bool                `json:"rivals,omitempty"`
+	FirstPlayedAt int64               `json:"firstPlayedAt,omitempty"`
+	Guestbook     *LeagueGuestbook    `json:"guestbook,omitempty"`
+	Shelf         *LeagueShelf        `json:"shelf,omitempty"`
+	HonorChoices  []LeagueHonorChoice `json:"honorChoices,omitempty"`
+	Sections      []LeagueSection     `json:"sections,omitempty"`
 }
 
 type LeagueRecord struct {
@@ -70,12 +76,14 @@ type profileIdentity struct {
 
 type leagueProfileReply struct {
 	profileIdentity
-	Champion       *bool
-	Banner, Accent string
-	Motto          *string
-	Bio            *string
-	Order          []string
-	Stats          struct {
+	Champion            *bool
+	Banner, Accent      string
+	Motto               *string
+	Bio                 *string
+	Order               []string
+	Posts               json.RawMessage
+	Items, Pins, Reigns json.RawMessage
+	Stats               struct {
 		Rank                               json.RawMessage
 		Wins, Draws, Losses, Activity, Elo *int
 		Level                              string
@@ -97,6 +105,7 @@ type leagueProfileReply struct {
 	Comparison *struct {
 		Rival               int64
 		Wins, Draws, Losses *int
+		First               json.RawMessage
 	}
 }
 
@@ -179,13 +188,19 @@ func (c *Client) leaguePlayerID(ctx context.Context, token, name, mode string, s
 // LeagueProfile always selects visitor mode. Resolve the viewer and the
 // rival afresh, even if a new database has reused a numeric player ID.
 func (c *Client) LeagueProfile(ctx context.Context, token, account, name, mode string, page int) (*LeagueProfile, error) {
-	return c.leagueProfile(ctx, token, account, name, mode, page, nil)
+	return c.leagueProfile(ctx, token, account, name, mode, page, false, nil)
 }
 
-func (c *Client) leagueProfile(ctx context.Context, token, account, name, mode string, page int, pick *gameSelection) (*LeagueProfile, error) {
+// LeagueRivals lets the portal select the authenticated visitor as rival.
+// Never accept a player number from the desktop or guess the visitor on an own profile.
+func (c *Client) LeagueRivals(ctx context.Context, token, account, name, mode string, page int) (*LeagueProfile, error) {
+	return c.leagueProfile(ctx, token, account, name, mode, page, true, nil)
+}
+
+func (c *Client) leagueProfile(ctx context.Context, token, account, name, mode string, page int, rivals bool, pick *gameSelection) (*LeagueProfile, error) {
 	if token == "" || strings.ContainsAny(token, " \t\r\n") || (mode != "bng" && mode != "roper") ||
 		!profileName(account) || !profileName(name) || page < 0 || page > 1000000 ||
-		account != name && strings.EqualFold(account, name) {
+		(rivals || account != name) && strings.EqualFold(account, name) {
 		return nil, c.protocol("ungültige Anfrage zum Ligaprofil")
 	}
 	const path = "/api/client/league/profile"
@@ -212,6 +227,9 @@ func (c *Client) leagueProfile(ctx context.Context, token, account, name, mode s
 	}
 	q.Set("page", strconv.Itoa(page))
 	q.Set("tab", "matches")
+	if rivals {
+		q.Set("tab", "rivals")
+	}
 	var reply leagueProfileReply
 	if err := c.callQuery(ctx, http.MethodGet, path, q, token, nil, &reply); err != nil {
 		return nil, err
@@ -220,17 +238,85 @@ func (c *Client) leagueProfile(ctx context.Context, token, account, name, mode s
 		return nil, c.protocol("das Ligaprofil passt nicht zur Auswahl")
 	}
 	profile, ok := reply.view(account, viewer, page)
-	if !ok {
+	if !ok || rivals && !reply.asRivals(profile, viewer) {
 		return nil, c.protocol("das Ligaprofil ist unvollständig oder widersprüchlich")
 	}
+	profile.Sections, ok = reply.checkedSections(func(row leaguePostReply, game string) string {
+		return pick.markPost(token, account, viewer, profile, row, game)
+	})
+	if !ok {
+		return nil, c.protocol("die öffentlichen Profilbeiträge sind widersprüchlich")
+	}
 	reply.linkGames(token, profile, pick)
+	profile.Guestbook = reply.guestbook(token, account, viewer, page, rivals)
+	profile.HonorChoices = profile.honorChoices(token, account, viewer, target)
 	return profile, nil
+}
+
+// A portal may ignore an unknown tab and silently return the ordinary history.
+// Check the complete page against the already verified visitor and the total
+// in the head-to-head record before issuing any links for this view.
+func (p leagueProfileReply) asRivals(profile *LeagueProfile, viewer int64) bool {
+	cmp := profile.Comparison
+	if viewer == 0 || cmp == nil || p.Comparison == nil || p.Comparison.Rival != viewer {
+		return false
+	}
+	h := profile.History
+	total := int64(cmp.Wins) + int64(cmp.Draws) + int64(cmp.Losses)
+	remaining := total - int64(h.Page)*20
+	if int64(len(h.Entries)) != min(remaining, 20) || h.More != (remaining > 20) {
+		return false
+	}
+	var first struct {
+		ID string
+		At int64
+	}
+	if total == 0 {
+		if string(p.Comparison.First) != "null" {
+			return false
+		}
+	} else if json.Unmarshal(p.Comparison.First, &first) != nil || !idPattern.MatchString(first.ID) ||
+		first.At < 1 || first.At > 8640000000000000 {
+		return false
+	}
+	var visible LeagueRecord
+	foundFirst := false
+	for i, g := range h.Entries {
+		raw := p.History.Entries[i]
+		if !g.Rated || raw.Rival != viewer {
+			return false
+		}
+		if raw.ID == first.ID {
+			if g.At != first.At {
+				return false
+			}
+			foundFirst = true
+		}
+		switch g.Result {
+		case "S":
+			visible.Wins++
+		case "U":
+			visible.Draws++
+		case "N":
+			visible.Losses++
+		}
+	}
+	// Confirmation order and end-of-play timestamps can differ. Only a
+	// complete, single-page history must contain the first meeting here.
+	if visible.Wins > cmp.Wins || visible.Draws > cmp.Draws || visible.Losses > cmp.Losses ||
+		total > 0 && h.Page == 0 && !h.More && !foundFirst {
+		return false
+	}
+	profile.Rivals = true
+	profile.FirstPlayedAt = first.At
+	return true
 }
 
 func (p leagueProfileReply) view(account string, viewer int64, page int) (*LeagueProfile, bool) {
 	s := p.Stats
 	history, valid := p.checkedHistory(account, viewer, page)
-	if p.Champion == nil || p.Motto == nil || p.Order == nil || utf8.RuneCountInString(*p.Motto) > 64 || leagueControl.MatchString(*p.Motto) ||
+	// Without an explicit display order, no optional profile blocks are public.
+	if p.Champion == nil || p.Motto == nil || utf8.RuneCountInString(*p.Motto) > 64 || leagueControl.MatchString(*p.Motto) ||
 		!leagueCounts(s.Wins, s.Draws, s.Losses, s.Activity) || s.Elo == nil || int64(*s.Elo) <= -(1<<53) || int64(*s.Elo) >= 1<<53 ||
 		s.Form == nil || len(s.Form) > 5 || !valid {
 		return nil, false
@@ -290,6 +376,10 @@ func (p leagueProfileReply) view(account string, viewer int64, page int) (*Leagu
 		}
 		out.Comparison = &LeagueRecord{Wins: *cmp.Wins, Draws: *cmp.Draws, Losses: *cmp.Losses}
 	} else if viewer != 0 {
+		return nil, false
+	}
+	out.Shelf, valid = p.checkedShelf()
+	if !valid {
 		return nil, false
 	}
 	return out, true

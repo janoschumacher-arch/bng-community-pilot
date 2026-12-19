@@ -31,9 +31,10 @@ var assets embed.FS
 
 var wailsRun = wails.Run
 
-// Bridge is the only object visible to JavaScript. Every method returns the
-// whitelist Snapshot; the internal session and its token are never bound.
+// Bridge is the only object visible to JavaScript. Only public views are
+// returned. Neither league credentials nor guest tokens are ever bound.
 type Bridge struct {
+	free       freeBoard
 	controller *clientapp.Controller
 	network    *netmenu.Menu
 	stateDir   string
@@ -54,6 +55,7 @@ func (b *Bridge) Network(cmd netmenu.Command) netmenu.Snapshot {
 
 func (b *Bridge) networkUpdate(s netmenu.Snapshot) {
 	b.observeNetwork(s)
+	b.observeFreePlay(s)
 	b.mu.RLock()
 	ctx := b.ctx
 	b.mu.RUnlock()
@@ -79,11 +81,20 @@ func (b *Bridge) PollHome(revision uint64) int {
 	}
 	return b.controller.PollHome(revision)
 }
+func (b *Bridge) PollDetail(revision uint64, action, id string) clientapp.DetailReply {
+	if b.network != nil && b.network.Snapshot().Phase != "idle" {
+		return clientapp.DetailReply{}
+	}
+	return b.controller.PollDetail(revision, action, id)
+}
 func (b *Bridge) CreateMatch(opponent, mode, server, room string) clientapp.Snapshot {
 	return b.controller.CreateMatch(opponent, mode, server, room)
 }
 func (b *Bridge) CreateBestOfThree(opponent, mode, server, room string, accountRevision uint64) clientapp.Snapshot {
 	return b.controller.CreateBestOfThree(opponent, mode, server, room, accountRevision)
+}
+func (b *Bridge) CreateFriendly(opponent, mode, server, room string, bestOf int, accountRevision uint64) clientapp.Snapshot {
+	return b.controller.CreateFriendly(opponent, mode, server, room, bestOf, accountRevision)
 }
 func (b *Bridge) ClaimHost(matchID string) clientapp.Snapshot {
 	return b.controller.ClaimHost(matchID)
@@ -91,8 +102,16 @@ func (b *Bridge) ClaimHost(matchID string) clientapp.Snapshot {
 func (b *Bridge) ClaimSeriesHost(id string, accountRevision uint64) clientapp.Snapshot {
 	return b.controller.ClaimSeriesHost(id, accountRevision)
 }
-func (b *Bridge) Decision(matchID, action string) clientapp.Snapshot {
-	return b.controller.Decision(matchID, action)
+func (b *Bridge) Decision(matchID, action, state string, accountRevision uint64) clientapp.Snapshot {
+	// Cancellation has no result. Both result actions require the exact
+	// reports shown at the time of the player's explicit choice.
+	if action != portal.DecisionCancel {
+		return b.controller.ReviewGuest(matchID, action, clientapp.GuestReview{})
+	}
+	return b.controller.CancelGuest(matchID, state, accountRevision)
+}
+func (b *Bridge) ReviewGuest(matchID, action string, shown clientapp.GuestReview) clientapp.Snapshot {
+	return b.controller.ReviewGuest(matchID, action, shown)
 }
 func (b *Bridge) StartSeek(request clientapp.OwnSeekRequest) clientapp.Snapshot {
 	return b.controller.ChangeOwnSeek(request, false)
@@ -184,6 +203,7 @@ func (b *Bridge) shutdown() {
 	b.LibraryCancelPreview()
 	if b.network != nil {
 		b.network.Close()
+		b.closeFreePlay()
 	}
 	b.stopDiagnostics()
 	b.controller.Close()
@@ -191,8 +211,8 @@ func (b *Bridge) shutdown() {
 
 const (
 	livePortalURL = "https://worms2.jajobeja.cloud"
-	pilotVersion  = "0.2.47"
-	pilotBuild    = "P3"
+	pilotVersion  = "0.2.85"
+	pilotBuild    = "P4"
 	pilotTitle    = "BnG Community · Pilot " + pilotVersion + " · " + pilotBuild
 )
 
@@ -245,6 +265,10 @@ func runDesktop(args ...string) error {
 	}
 	bridge.controller = controller
 	defer controller.Close()
+	bridge.free.client, err = portal.NewClient(portalAddress)
+	if err != nil {
+		return err
+	}
 	bridge.startDiagnostics()
 	defer bridge.stopDiagnostics()
 	menu := netmenu.Local

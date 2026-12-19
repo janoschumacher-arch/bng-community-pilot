@@ -32,7 +32,14 @@ main.wrap { padding:18px 0 8px; }
 #network .badge { font-size:.79rem; padding:.23em .55em; }
 #network .notice { margin:0 0 12px; padding:.55rem 1rem; }
 #net-cup-target>div { min-width:0; overflow-wrap:anywhere; }
+/* The portal focus ring on an inline heading would cover the next line.
+   Keep the full destination and the join hint visible together. */
+#net-cup-place:focus-visible { box-shadow:none; }
+#net-cup-target>div:focus-within { outline:2px solid var(--ink); outline-offset:3px; border-radius:3px; }
 #net-cup-target .btn { white-space:normal; max-width:100%; }
+/* A changing hint can put the bottom button edge beneath a stationary
+   pointer. Keep the hit area fixed while the hover colour changes. */
+#net-cup-target .btn:hover:not(:active) { transform:none; }
 #network .tape { font-size:1.35rem; margin:0 4px; }
 #network .pane__head { gap:6px; margin-bottom:4px; }
 .net-welcome { max-width:960px; margin:clamp(8px,5vh,56px) auto 0; display:grid; grid-template-columns:1fr 1fr; gap:24px; }
@@ -91,6 +98,9 @@ main.wrap { padding:18px 0 8px; }
 .net-list>p { padding-block:7px; font-weight:650; }
 .net-row { background:none; border:none; border-bottom:1px dashed rgb(36 21 9/.3); border-radius:5px; display:flex; align-items:center; gap:8px; width:100%; min-height:33px; color:var(--ink); padding:4px 6px; font:800 .96rem/1.2 var(--font-text); text-align:left; cursor:pointer; }
 .net-row[aria-pressed="true"] { background:var(--cheese); }
+#net-games .net-row.is-observed { box-shadow: inset 4px 0 var(--olive); padding-left: .75rem; }
+#net-games .net-row.is-observed[aria-pressed="false"] { background: var(--olive-tint); }
+#net-games .net-row.is-observed:hover { outline: 2px solid var(--ink); outline-offset: -2px; }
 .net-row:hover:not(:disabled) { background:var(--paper-hi); }
 .net-row .badge { margin-left:auto; }
 .net-rooms .pane__head:nth-of-type(4) { margin-top:6px; }
@@ -211,17 +221,18 @@ main.wrap { padding:18px 0 8px; }
 #net-idle .net-versus:has([data-players]:not([hidden])) img { max-height:60px; min-width:0; }
 #net-idle .net-versus :is([data-players="5"],[data-players="6"]) { transform:scaleX(-1); }
 #net-idle .net-line,#net-prepare>.net-line:last-child { margin-top:auto; }
-/* Budget for the tournament destination above the three lobby columns.
+/* Budget for the destination or closed free-play bar above the three lobby columns.
    Keep the original control sizes and let extra rows grow when needed. */
 @media (min-width:936px) and (max-height:850px) {
+  #network .net-free:not([open]):has(~ .net-board:not([hidden])) { margin-block:0 9px; padding-block:6px; }
   #network #net-cup-target { padding-block:5px; margin-bottom:9px; }
-  #net-cup-target:not([hidden]) ~ .net-board {
+  :is(#net-cup-target:not([hidden]), #free-play:not([hidden],[open])) ~ .net-board {
     min-height:clamp(420px,calc(100dvh - 335px),520px);
     row-gap:12px;
   }
-  #net-cup-target:not([hidden]) ~ .net-board>.pane { padding-block:9px; gap:5px; }
-  #net-cup-target:not([hidden]) ~ .net-board #net-idle { gap:5px; }
-  #net-cup-target:not([hidden]) ~ .net-board #net-idle .net-versus img {
+  :is(#net-cup-target:not([hidden]), #free-play:not([hidden],[open])) ~ .net-board>.pane { padding-block:9px; gap:5px; }
+  :is(#net-cup-target:not([hidden]), #free-play:not([hidden],[open])) ~ .net-board #net-idle { gap:5px; }
+  :is(#net-cup-target:not([hidden]), #free-play:not([hidden],[open])) ~ .net-board #net-idle .net-versus img {
     max-height:clamp(44px,calc(100dvh - 680px),96px);
   }
 }
@@ -246,6 +257,23 @@ main.wrap { padding:18px 0 8px; }
 .net-team-release:disabled { opacity:.6; }
 .net-team-help { margin-top:3px; color:var(--ink-soft); font-size:.82rem; }
 .net-team-help .net-dismiss { margin-left:auto; }
+#net-team-preview:not([hidden]) {
+  display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 7px; min-width:0;
+  padding:5px 8px; background:var(--paper-hi); border-radius:var(--r-tag);
+  font-size:.83rem; line-height:1.25; overflow-wrap:anywhere;
+}
+#net-team-preview strong { color:var(--ink-soft); font-weight:700; }
+#net-team-preview ol { display:flex; margin:0; padding:0; list-style:none; min-width:0; }
+#net-team-preview li { display:flex; align-items:baseline; gap:5px; min-width:0; font-weight:850; }
+#net-team-preview.is-many ol {
+  order:1; flex:0 0 100%; display:grid; gap:3px 8px; counter-reset:worm;
+  grid-template-columns:repeat(auto-fit,minmax(min(9.5rem,100%),1fr));
+}
+#net-team-preview.is-many li::before {
+  counter-increment:worm; content:counter(worm); flex:none; color:var(--red-deep);
+  font-variant-numeric:tabular-nums;
+}
+.net-team-voice { display:flex; gap:6px; align-items:baseline; margin-left:auto; min-width:0; }
 #net-prepare.is-dismissing { gap:6px; }
 #net-prepare.is-dismissing :is(#net-preview,#net-preview-status) { height:clamp(74px,12vh,160px); }
 #net-prepare.is-dismissing #net-replace label { font-size:.85rem; }
@@ -260,6 +288,42 @@ main.wrap { padding:18px 0 8px; }
 #net-settings label { font-size:.85rem; }
 #net-ready,#net-status { background:var(--paper-hi); padding:8px; border-left:4px solid var(--red); }
 #net-result h3 { font:400 2rem/1 var(--font-display); }
+#net-duel-health {
+  display:flex;
+  flex-wrap:wrap;
+  gap:4px 6px;
+  margin-top:6px;
+}
+.net-duel-team {
+  flex:1 1 max-content;
+  min-width:0;
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto;
+  align-items:center;
+  gap:4px;
+  background:var(--paper-hi);
+  padding:4px 6px;
+  border-radius:var(--r-tag);
+}
+.net-duel-team>div { min-width:0; overflow-wrap:anywhere; font-size:.9rem; line-height:1.15; }
+.net-duel-team small { display:block; color:var(--ink-soft); font-weight:700; }
+.net-duel-link {
+  display:block;
+  max-width:100%;
+  padding:0;
+  border:0;
+  background:none;
+  font:inherit;
+  color:var(--red-deep);
+  text-align:left;
+  text-decoration:underline;
+  text-underline-offset:2px;
+  overflow-wrap:anywhere;
+  cursor:pointer;
+}
+.net-duel-link:hover { color:var(--ink); }
+.net-duel-link:focus-visible { outline:2px solid var(--ink); outline-offset:2px; }
+.net-duel-team :is(.badge,.tag) { padding-inline:5px; white-space:normal; overflow-wrap:anywhere; }
 #net-result { justify-content:center; }
 #net-result .net-reports {
   display:grid;
@@ -296,4 +360,49 @@ main.wrap { padding:18px 0 8px; }
  .statusbar__meta { margin-left:0; }
  .statusbar__inner { gap:6px; }
  .net-list { max-height:145px; }
+}
+
+/* One shared board, independent of league log-in and lobby connection. */
+#network .net-free { max-width:960px; margin:8px auto 14px; padding:12px 18px; background:#e3f4df; color:#102e23; border-color:#123f32; }
+.net-free summary { cursor:pointer; font-weight:900; overflow-wrap:anywhere; }
+#network .net-free .tape { color:#fff9e3; background:#0c513d; margin-right:10px; }
+.net-free .net-hint, .net-free label, .net-free small { color:#244437; }
+.net-free .net-hint, #free-error { margin:10px 0 0; }
+.net-free #free-state:not(:empty) { background:#0c513d; color:#fffbe8; display:inline-block; padding:2px 8px; margin:4px 0 4px 6px; border-radius:6px; }
+.free-actions, .free-fields, .free-line { display:flex; flex-wrap:wrap; gap:10px 18px; align-items:end; margin:12px 0; }
+.free-actions > .field, .free-actions > strong, .free-fields > .field, .free-line > span { flex:1 1 17rem; min-width:0; overflow-wrap:anywhere; }
+.free-fields, .free-line { align-items:start; }
+.free-line { border-bottom:1px dashed #68917d; padding:0 0 10px; }
+.free-line > .btn { align-self:center; max-width:100%; overflow-wrap:anywhere; }
+#free-players { max-height:min(40vh,340px); overflow:auto; }
+#free-players .free-line { margin:6px 0; gap:6px 16px; padding:4px 2px 8px; }
+#free-players .free-line > span { flex-basis:14rem; }
+@media(max-width:670px) {
+  #free-players .free-line > span { flex-basis:8rem; }
+  .free-line > .btn { flex:1 1 100%; }
+}
+.free-line small { display:block; font-size:.9rem; }
+.free-line b { font-size:1.05rem; }
+#free-ready { background:#0c513d; color:#fffbe8; }
+#free-ready:hover { background:#17644f; }
+#free-options > summary { text-decoration:underline; }
+#free-error { color:#962217; }
+#free-active[hidden], .net-free [hidden] { display:none; }
+/* Keep the closed free-play control beside the destination on desktop.
+   An expanded list still gets the full width above the room. */
+@media (min-width:1120px) {
+  #network:has(> .net-free:not([hidden],[open])):has(> #net-cup-target:not([hidden])):has(> .net-board:not([hidden])) {
+    display:grid;
+    grid-template-columns:minmax(0, 13.5rem) minmax(0, 1fr);
+    column-gap:12px;
+    align-items:start;
+  }
+  #net-error, #net-board { grid-column:1 / -1; }
+  #net-cup-target { align-self:stretch; }
+  #network:has(> #net-cup-target:not([hidden])):has(> .net-board:not([hidden])) .net-free:not([open]) {
+    width:100%; min-width:0; margin:0 0 9px; padding:6px 10px;
+  }
+  #network:has(> #net-cup-target:not([hidden])):has(> .net-board:not([hidden])) .net-free:not([open]) summary > span:not(.tape) {
+    display:none;
+  }
 }

@@ -13,8 +13,9 @@ import (
 )
 
 var (
-	errParticipants  = errors.New("Die beiden Spieler sind im Raum nicht mehr eindeutig zugeordnet. Prüft die Teilnehmer und öffnet die Begegnung erneut.")
-	errAmbiguousPair = errors.New("Mehrere gekoppelte Begegnungen passen zu diesem Angebot. Prüft eure Begegnungen und klärt die offene Zuordnung vor dem Start.")
+	errParticipants   = errors.New("Die beiden Spieler sind im Raum nicht mehr eindeutig zugeordnet. Prüft die Teilnehmer und öffnet die Begegnung erneut.")
+	errAmbiguousPair  = errors.New("Mehrere gekoppelte Begegnungen passen zu diesem Angebot. Prüft eure Begegnungen und klärt die offene Zuordnung vor dem Start.")
+	errAmbiguousOffer = errors.New("Mehrere Angebote passen. Klärt mit dem Gastgeber, welches offen bleiben soll.")
 )
 
 // The two lobby IDs belong to this connection and room. They are neither
@@ -167,7 +168,7 @@ func (a *attempt) checkListedOffer(v lobby.Snapshot, acceptHostAlias bool) error
 		a.hosting && *v.Published != a.offer {
 		return lobby.ErrStale
 	}
-	found := false
+	found, ambiguous := false, false
 	for _, game := range v.Games {
 		if game.ID == a.offer.GameID {
 			// A server can echo a group's marked title or display the hosting
@@ -178,10 +179,18 @@ func (a *attempt) checkListedOffer(v lobby.Snapshot, acceptHostAlias bool) error
 				return lobby.ErrStale
 			}
 			found = true
+		} else if !a.hosting && a.match.ID != "" && game.Name != "" &&
+			(strings.EqualFold(game.Name, a.match.Host) || strings.EqualFold(game.Name, a.match.Game)) {
+			// Another matching row can appear after the guest selected the
+			// only candidate, even while resolving its relay owner.
+			ambiguous = true
 		}
 	}
 	if !found {
 		return lobby.ErrStale
+	}
+	if ambiguous {
+		return errAmbiguousOffer
 	}
 	return nil
 }

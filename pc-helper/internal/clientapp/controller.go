@@ -68,7 +68,9 @@ type AuthView struct {
 // the host report; PCWinner/PCSeconds are the separate PC report. Actions only
 // contains operations implemented by this shell.
 type MatchView struct {
+	decisionRef   string   // Never exposed to the WebView.
 	Tournament    bool     `json:"tournament,omitempty"`
+	Friendly      bool     `json:"friendly,omitempty"`
 	ID            string   `json:"id"`
 	Game          string   `json:"game"`
 	Mode          string   `json:"mode"`
@@ -95,6 +97,7 @@ type MatchView struct {
 	HostUntil     string   `json:"hostUntil"`
 	Actions       []string `json:"actions"`
 	ActionNeeded  bool     `json:"actionNeeded"`
+	ReviewNotice  string   `json:"reviewNotice,omitempty"`
 }
 
 // SeekView describes either the player's own search or a public search.
@@ -162,7 +165,10 @@ type Controller struct {
 	matches  []MatchView
 	// Only corroborated match IDs belong to a session. A new pilot can
 	// reuse both the portal address and a previous player's display name.
+	homePending        bool // restored credentials still awaiting a complete account overview
 	verifiedMatches    map[string]bool
+	decisionChecks     map[string]bool
+	guestRefRequired   map[string]bool
 	seriesRounds       map[string]seriesRound
 	accountRevision    uint64 // local counter, never derived from credentials
 	sessionExpired     bool
@@ -179,9 +185,10 @@ type Controller struct {
 	status             string
 	failure            string
 
-	pollCancel context.CancelFunc
-	pollAfter  time.Time
-	pollPaused bool
+	pollCancel      context.CancelFunc
+	pollAfter       time.Time
+	detailPollAfter time.Time
+	pollPaused      bool
 
 	runtime          runtimeState
 	config           RuntimeConfigView
@@ -295,6 +302,12 @@ func (c *Controller) clearFinishedObservationLocked() {
 	}
 }
 
+// An individual report lookup may record a match before a complete Home
+// has been authenticated. Neither a token nor that lookup verifies Home.
+func (c *Controller) awaitingHomeLocked() bool {
+	return c.restored && (c.homePending || c.verifiedMatches == nil)
+}
+
 func (c *Controller) snapshotLocked() Snapshot {
 	issue := ""
 	switch {
@@ -302,7 +315,7 @@ func (c *Controller) snapshotLocked() Snapshot {
 		issue = "expired"
 	case c.current != nil && c.pollPaused:
 		issue = "check"
-	case c.current != nil && c.restored && c.verifiedMatches == nil:
+	case c.current != nil && c.awaitingHomeLocked():
 		issue = "unverified"
 	}
 	view := Snapshot{
@@ -624,8 +637,12 @@ func (c *Controller) ClaimHost(matchID string) Snapshot {
 }
 
 // Decision confirms, disputes or cancels one match and refreshes Home.
-func (c *Controller) Decision(matchID, action string) Snapshot {
-	if !matchIDPattern.MatchString(matchID) {
+func (c *Controller) Decision(id, action string) Snapshot {
+	return c.decision(id, action, nil, nil)
+}
+
+func (c *Controller) decision(id, action string, shown *GuestReview, choice *cancelSelection) Snapshot {
+	if !matchIDPattern.MatchString(id) {
 		return c.localActionError("Entscheidung wird vorbereitet …", "Die Begegnungskennung ist ungültig.")
 	}
 	switch action {
@@ -633,13 +650,98 @@ func (c *Controller) Decision(matchID, action string) Snapshot {
 	default:
 		return c.localActionError("Entscheidung wird vorbereitet …", "Die Entscheidung ist ungültig.")
 	}
-	return c.mutate("Entscheidung wird übertragen …", "Entscheidung übertragen.", func(token string) error {
-		if action == portal.DecisionCancel {
-			return c.cancelMatch(token, matchID)
+	if !c.beginAction("Entscheidung wird übertragen …") {
+		return c.cancelled()
+	}
+	stored, restored, ok := c.session()
+	if !ok {
+		return c.finish("Anmeldung erforderlich.", "Bitte melde dich zuerst mit deinem Zugangscode an.")
+	}
+	const refresh = reviewRefresh
+	if shown != nil && !c.activeAccountRevision(stored, shown.AccountRevision) ||
+		choice != nil && !c.activeAccountRevision(stored, choice.revision) {
+		return c.finish("Aktion nicht ausgeführt.", refresh)
+	}
+	card, valid := c.guestCard(stored, id)
+	if !valid {
+		return c.finish("Aktion nicht ausgeführt.", refresh)
+	}
+	if action == portal.DecisionCancel {
+		if card.State == "confirmed" || card.State == "disputed" || card.State == "cancelled" {
+			return c.finish("Aktion nicht ausgeführt.", refresh)
 		}
-		_, err := c.portal.Decision(c.ctx, token, matchID, action)
-		return err
-	})
+		before, err := c.cancelMatch(stored, id, card, choice)
+		if errors.Is(err, errGuestRefMissing) {
+			return c.finish("Aktion nicht ausgeführt.", refresh)
+		}
+		var api *portal.APIError
+		if errors.Is(err, errReservationTaken) || errors.As(err, &api) && (api.Status == http.StatusConflict || api.Status == http.StatusGone) {
+			return c.changedReview(stored, restored, id, action, before)
+		}
+		return c.finishMutation(stored, restored, "Entscheidung übertragen.", err)
+	}
+	before := card
+	if before.State == portal.StateReported && !before.reviewable(action) {
+		return c.finish("Aktion nicht ausgeführt.", refresh)
+	}
+	card, readErr := c.guestReport(stored, id, before)
+	if readErr != nil {
+		if unauthorized(readErr) {
+			return c.finishExpired("Die Sitzung ist abgelaufen oder ungültig. Bitte melde dich erneut an.")
+		}
+		return c.finish("Aktion nicht ausgeführt.", portalError(readErr))
+	}
+	if shown != nil && card.State == portal.StateReported && !shown.matches(card) ||
+		before.State == portal.StateReported && (!card.reviewable(action) || !before.sameReports(card)) {
+		return c.changedReview(stored, restored, id, action, reviewBaseline(before, card, shown))
+	}
+	if card.State == "confirmed" && action == portal.DecisionConfirm {
+		return c.finish("Runde bestätigt", "")
+	}
+	if !card.reviewable(action) {
+		return c.finish("Aktion nicht ausgeführt.", refresh)
+	}
+	_, writeErr := c.submitGuestDecision(c.ctx, stored, id, action, card.decisionRef)
+	if errors.Is(writeErr, errGuestRefMissing) {
+		return c.finish("Aktion nicht ausgeführt.", refresh)
+	}
+	if unauthorized(writeErr) {
+		return c.finishExpired("Die Sitzung ist abgelaufen oder ungültig. Bitte melde dich erneut an.")
+	}
+	var api *portal.APIError
+	if errors.As(writeErr, &api) && api.Status >= 400 && api.Status < 500 {
+		if api.Status == http.StatusConflict || api.Status == http.StatusGone {
+			return c.changedReview(stored, restored, id, action, reviewBaseline(before, card, shown))
+		}
+		return c.finish("Aktion nicht ausgeführt.", portalError(writeErr))
+	}
+	// The server may have committed the review before we lost its reply.
+	// Read Home once for the same account. Never replay the decision.
+	_, err := c.accountHome(stored, restored)
+	if unauthorized(err) {
+		return c.finishExpired("Die Aktion wurde gesendet. Die Sitzung ist danach abgelaufen; bitte melde dich erneut an.")
+	}
+	const missing = "Keine Quittung für die Entscheidung. Prüfe den Rundenstatus."
+	if err != nil {
+		c.holdReview(id)
+		if writeErr != nil {
+			return c.finish(missing, refresh)
+		}
+		return c.finish("Entscheidung übertragen.", refresh)
+	}
+	if writeErr != nil {
+		// The network result does not display the generic portal page.
+		// Bind the warning to this card until the next verified refresh.
+		c.mu.Lock()
+		for i := range c.matches {
+			if c.matches[i].ID == id {
+				c.matches[i].ReviewNotice = missing
+			}
+		}
+		c.mu.Unlock()
+		return c.finish("Übersicht aktualisiert.", missing)
+	}
+	return c.finish("Entscheidung übertragen. Übersicht aktualisiert.", "")
 }
 
 // StartSeek starts or renews the player's public search and refreshes Home.
@@ -797,13 +899,18 @@ func (c *Controller) mutate(busy, success string, action func(string) error) Sna
 	if !ok {
 		return c.finish("Anmeldung erforderlich.", "Bitte melde dich zuerst mit deinem Zugangscode an.")
 	}
-	if err := action(stored.Token); err != nil {
+	return c.finishMutation(stored, restored, success, action(stored.Token))
+}
+
+// finishMutation runs under the foreground command acquired by the caller.
+func (c *Controller) finishMutation(stored session.Session, restored bool, success string, err error) Snapshot {
+	if err != nil {
 		if unauthorized(err) {
 			return c.finishExpired("Die Sitzung ist abgelaufen oder ungültig. Bitte melde dich erneut an.")
 		}
 		return c.finish("Aktion fehlgeschlagen; die bisherige Anzeige bleibt erhalten.", portalError(err))
 	}
-	_, err := c.accountHome(stored, restored)
+	_, err = c.accountHome(stored, restored)
 	if err != nil {
 		if unauthorized(err) {
 			return c.finishExpired("Die Aktion wurde gesendet. Die Sitzung ist danach abgelaufen; bitte melde dich erneut an.")
@@ -886,6 +993,9 @@ func (c *Controller) recordMatchesLocked(matches []MatchView) {
 			delete(c.verifiedMatches, m.ID)
 		} else {
 			c.verifiedMatches[m.ID] = true
+			if m.Role == portal.RoleGuest && m.decisionRef != "" {
+				c.requireGuestRefLocked(m.ID)
+			}
 		}
 		if link, exists := c.seriesRounds[m.ID]; exists && !link.matches(m) {
 			delete(c.seriesRounds, m.ID)
@@ -915,6 +1025,7 @@ func (c *Controller) setHome(stored session.Session, home portal.Home, restored 
 	if c.current == nil || *c.current != stored {
 		c.accountRevision++
 		c.verifiedMatches = nil
+		c.guestRefRequired = nil
 		c.ownSeekChecked = false
 		c.resumeOffers = nil
 		c.seriesHostOffers = nil
@@ -923,6 +1034,8 @@ func (c *Controller) setHome(stored session.Session, home portal.Home, restored 
 	c.current = &stored
 	c.recordMatchesLocked(views)
 	c.clearFinishedObservationLocked()
+	c.homePending = false
+	c.decisionChecks = nil
 	c.matches = views
 	c.opponents = opponents
 	c.setOwnSeekLocked(ownSeek, home.OwnSeekRevision)
@@ -945,9 +1058,13 @@ func (c *Controller) setRestoredSession(stored session.Session) {
 	c.revision++
 	c.accountRevision++
 	c.pollPaused, c.sessionExpired = false, false
+	if c.current == nil || *c.current != stored {
+		c.guestRefRequired = nil
+	}
 	c.current = &stored
 	c.clearHomeLocked()
 	c.clearFinishedObservationLocked()
+	c.homePending = true
 	c.restored = true
 	c.mu.Unlock()
 	// Only an explicit sign-in resumes pending submissions.
@@ -963,6 +1080,7 @@ func (c *Controller) clearSession(expired bool) {
 	c.accountRevision++
 	c.pollPaused, c.sessionExpired = false, expired
 	c.current = nil
+	c.guestRefRequired = nil
 	c.clearFinishedObservationLocked()
 	c.clearHomeLocked()
 	c.restored = false
@@ -970,11 +1088,13 @@ func (c *Controller) clearSession(expired bool) {
 }
 
 func (c *Controller) clearHomeLocked() {
+	c.homePending = false
 	c.seriesHostOffers = nil
 	c.resumeOffers = nil
 	c.interruptOffer = nil
 	c.verifiedMatches = nil
 	c.seriesRounds = nil
+	c.decisionChecks = nil
 	c.matches = make([]MatchView, 0)
 	c.opponents = make([]string, 0)
 	c.ownSeek = nil
@@ -1010,7 +1130,9 @@ func matchView(match portal.Match) MatchView {
 		hostState = *match.HostState
 	}
 	return MatchView{
-		ID: match.ID, Game: match.Game, Mode: match.Mode, State: match.State, Tournament: match.Tournament,
+		decisionRef: match.DecisionRef,
+		Friendly:    match.Friendly && !match.Tournament,
+		ID:          match.ID, Game: match.Game, Mode: match.Mode, State: match.State, Tournament: match.Tournament,
 		StateText: portal.StateText(match.State), Server: match.Server, ServerText: portal.ServerText(match.Server),
 		Room: match.Room, Role: match.Role, RoleText: role, Opponent: match.Opponent, Host: match.Host,
 		Winner: cloneString(match.Winner), Seconds: cloneInt(match.Seconds),

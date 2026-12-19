@@ -26,6 +26,7 @@ type InvitationView struct {
 	MatchID  string `json:"matchId,omitempty"`
 	Game     string `json:"game,omitempty"`
 	BestOf   int    `json:"bestOf,omitempty"`
+	Friendly bool   `json:"friendly,omitempty"`
 }
 
 type invitation struct {
@@ -35,7 +36,8 @@ type invitation struct {
 	// The original format travels with the protected marker. Keep it
 	// out of the duplicate key: a changed selector must not resend.
 	BestOf   int
-	Verified bool // own authenticated regular series, first round, correct format
+	Friendly bool
+	Verified bool // first round with authenticated format, kind and rating
 	Before   []string
 	Expected string
 	Manual   bool // a previous process may have obtained an ID it could not save
@@ -83,7 +85,7 @@ func (i invitation) matches(r portal.MatchRequest) bool {
 
 func (i invitation) view(player string, matches []MatchView) InvitationView {
 	r := i.Request
-	v := InvitationView{Opponent: r.Opponent, Mode: r.Mode, Server: r.Server, Room: r.Room, State: "pending", BestOf: i.BestOf}
+	v := InvitationView{Opponent: r.Opponent, Mode: r.Mode, Server: r.Server, Room: r.Room, State: "pending", BestOf: i.BestOf, Friendly: i.Friendly}
 	var candidate *MatchView
 	for j := range matches {
 		m := &matches[j]
@@ -144,6 +146,12 @@ func (c *Controller) loadInvitations(player, token string, matches []MatchView) 
 			return
 		}
 		entries = f.Entries
+		for _, i := range entries {
+			// Zero belongs only to the original, format-less v1 request.
+			if i.BestOf != 3 && !(i.Friendly && i.BestOf == 1 || !i.Friendly && i.BestOf == 0) {
+				return
+			}
+		}
 		// A pre-POST marker may outlive a receipt that could not be saved.
 		// Only a clean shutdown attests that no ID was known. Consume that
 		// permission on disk before attempting any association in this run.
@@ -167,7 +175,7 @@ func (c *Controller) loadInvitations(player, token string, matches []MatchView) 
 	// identified, never switch to a newer invitation with the same details.
 	var pinned []invitation
 	for j, i := range entries {
-		// Home has no series metadata. Only an explicit lookup can pin a best-of-three.
+		// Home alone cannot prove the length or rating of a series.
 		if i.BestOf != 0 || i.Expected != "" || i.Manual || !i.belongsTo(tag, player, matches) {
 			continue
 		}
@@ -183,7 +191,7 @@ func (c *Controller) loadInvitations(player, token string, matches []MatchView) 
 	// A closed first round can disappear from the recent list. Retire only
 	// proven receipts while their exact, closed Home row is still present.
 	closed := func(i invitation) bool {
-		return i.BestOf == 3 && i.Verified && i.Expected != "" && i.closedSeriesRound(player, matches)
+		return i.BestOf != 0 && i.Verified && i.Expected != "" && i.closedSeriesRound(player, matches)
 	}
 	if slices.ContainsFunc(entries, closed) {
 		if pinned == nil {
@@ -256,16 +264,24 @@ func (c *Controller) persistInvitations(player string, entries []invitation, res
 // CreateMatch also handles an explicit recheck of an uncertain invitation.
 // The portal creates a new UUID on every POST, even for the same two players.
 func (c *Controller) CreateMatch(opponent, mode, server, room string) Snapshot {
-	return c.invite(opponent, mode, server, room, 0, 0)
+	return c.invite(opponent, mode, server, room, 0, false, 0)
 }
 
 // CreateBestOfThree is deliberately separate from the legacy invitation.
 // No ordinary reservation can substitute for an unsupported series request.
 func (c *Controller) CreateBestOfThree(opponent, mode, server, room string, accountRevision uint64) Snapshot {
-	return c.invite(opponent, mode, server, room, 3, accountRevision)
+	return c.invite(opponent, mode, server, room, 3, false, accountRevision)
 }
 
-func (c *Controller) invite(opponent, mode, server, room string, bestOf int, revision uint64) Snapshot {
+// A friendly always requires explicit terms, even for a single round.
+func (c *Controller) CreateFriendly(opponent, mode, server, room string, bestOf int, accountRevision uint64) Snapshot {
+	if bestOf != 1 && bestOf != 3 {
+		return c.localActionError("Keine neue Einladung.", "Wähle Best-of-1 oder Best-of-3.")
+	}
+	return c.invite(opponent, mode, server, room, bestOf, true, accountRevision)
+}
+
+func (c *Controller) invite(opponent, mode, server, room string, bestOf int, friendly bool, revision uint64) Snapshot {
 	req, err := validMatchRequest(opponent, mode, server, room)
 	if err != nil {
 		return c.localActionError("Begegnung wird erstellt …", err.Error())
@@ -281,7 +297,7 @@ func (c *Controller) invite(opponent, mode, server, room string, bestOf int, rev
 		return c.finish("Anmeldung erforderlich.", "Bitte melde dich zuerst mit deinem Zugangscode an.")
 	}
 	player := stored.Player
-	if bestOf == 3 && !c.activeAccountRevision(stored, revision) {
+	if bestOf != 0 && !c.activeAccountRevision(stored, revision) {
 		return c.finish("Keine neue Einladung.", changedInvitationAccount)
 	}
 	tag := invitationSession(stored.Token)
@@ -319,16 +335,19 @@ func (c *Controller) invite(opponent, mode, server, room string, bestOf int, rev
 		// explicit check into permission for a new POST.
 		return c.finish("Keine neue offene Einladung gefunden. Es wurde nichts gesendet. Bei Bedarf kannst du erneut einladen.", "")
 	}
-	if bestOf == 3 && !c.activeAccountRevision(stored, revision) {
+	if bestOf != 0 && !c.activeAccountRevision(stored, revision) {
 		return c.finish("Keine neue Einladung.", changedInvitationAccount)
 	}
 	if check {
 		// An explicit recheck always inspects the original request, even
 		// when the player switched formats after losing a response.
 		bestOf = entries[idx].BestOf
-	} else if bestOf == 3 {
+	} else if bestOf != 0 {
 		canonical, ok := seriesOpponent(home, req.Opponent)
 		if !ok {
+			if friendly {
+				return c.finish("Keine neue Einladung.", "Wähle für ein Freundschaftsspiel einen anderen Spieler aus der aktuellen Gegnerliste.")
+			}
 			return c.finish("Keine neue Einladung.", "Wähle für ein Best-of-3 einen anderen Spieler aus der aktuellen Gegnerliste.")
 		}
 		req.Opponent = canonical
@@ -338,7 +357,7 @@ func (c *Controller) invite(opponent, mode, server, room string, bestOf int, rev
 	created := false
 	var receipt portal.MatchCreated
 	if !check {
-		task := invitation{Request: req, SessionTag: tag, BestOf: bestOf}
+		task := invitation{Request: req, SessionTag: tag, BestOf: bestOf, Friendly: friendly}
 		// A previous session may have lost its receipt. Do not resend or
 		// attribute its marker to this account when a candidate is open.
 		if slices.ContainsFunc(entries, func(i invitation) bool { return i.matches(req) }) &&
@@ -354,8 +373,8 @@ func (c *Controller) invite(opponent, mode, server, room string, bestOf int, rev
 			return c.finish("Keine neue Einladung.", storageError)
 		}
 		var postErr error
-		if bestOf == 3 {
-			receipt, postErr = c.reserveFirstSeries(stored, revision, req, home.Seeking)
+		if bestOf != 0 {
+			receipt, postErr = c.reserveFirstSeries(stored, revision, task, home.Seeking)
 			if errors.Is(postErr, portal.ErrFirstSeriesNotSent) && receipt.ID == "" {
 				saved := c.saveInvitations(player, entries[:idx])
 				if unauthorized(postErr) {
@@ -364,7 +383,7 @@ func (c *Controller) invite(opponent, mode, server, room string, bestOf int, rev
 				if !saved {
 					return c.finish("Keine neue Einladung.", storageError)
 				}
-				return c.finish("Keine neue Einladung.", firstSeriesError(postErr))
+				return c.finish("Keine neue Einladung.", firstSeriesError(postErr, friendly))
 			}
 		} else {
 			receipt, postErr = c.portal.CreateMatch(c.ctx, stored.Token, req)
@@ -378,8 +397,8 @@ func (c *Controller) invite(opponent, mode, server, room string, bestOf int, rev
 			if !saved {
 				return c.finish("Einladung abgelehnt.", storageError)
 			}
-			if bestOf == 3 {
-				return c.finish("Einladung abgelehnt.", firstSeriesError(postErr))
+			if bestOf != 0 {
+				return c.finish("Einladung abgelehnt.", firstSeriesError(postErr, friendly))
 			}
 			return c.finish("Einladung abgelehnt.", portalError(postErr))
 		}
@@ -429,7 +448,7 @@ func (c *Controller) invite(opponent, mode, server, room string, bestOf int, rev
 	case "ambiguous":
 		return c.finish("Mehrere mögliche Begegnungen.", "Wähle die passende Begegnung aus der Liste. Die Einladung wurde nicht wiederholt.")
 	case "found":
-		if bestOf == 3 {
+		if bestOf != 0 {
 			return focus(c.verifyFirstSeries(stored, entries, idx, view, created))
 		}
 		if !created {
@@ -439,7 +458,7 @@ func (c *Controller) invite(opponent, mode, server, room string, bestOf int, rev
 			return c.finish("Einladung gefunden · "+view.Game+" · Übersicht aktualisiert.", "")
 		}
 	default:
-		if bestOf == 3 && entry.Expected != "" && !entry.closedSeriesRound(player, matches) {
+		if bestOf != 0 && entry.Expected != "" && !entry.closedSeriesRound(player, matches) {
 			return c.finish("Übersicht aktualisiert.", unresolved)
 		}
 		if !check || entry.Expected != "" && !slices.ContainsFunc(matches, func(m MatchView) bool { return m.ID == entry.Expected }) {

@@ -302,6 +302,32 @@ func Evaluate(stats, game []byte, p Players) Decision {
 	}
 }
 
+// DuelTeamsMatch checks the local labels for an already evaluated duel.
+// Decide establishes the result independently. Only display team details
+// when the prepared teams and worm counts match the two shuffled records.
+func DuelTeamsMatch(game, stats []byte, names [2]string) bool {
+	if !IsGameFile(game) || !IsCompletedStats(stats) || game[gameControllerCount] != 2 ||
+		game[gameTeamCount] != 2 || u32(stats, statsTeamCount) != 2 {
+		return false
+	}
+	worms := u32(stats, statsTeamFirst+teamWorms)
+	if worms == 0 || worms > maxWorms {
+		return false
+	}
+	var seen [2]bool
+	for slot := range 2 {
+		base := gameTeamFirst + slot*gameTeamBytes
+		controller := game[base]
+		if controller > 1 || seen[controller] || names[controller] == "" ||
+			freeName(game[base+2:base+2+gameNickBytes]) != names[controller] ||
+			game[base+262] != byte(worms) || u32(stats, statsTeamFirst+slot*statsTeamBytes+teamWorms) != worms {
+			return false
+		}
+		seen[controller] = true
+	}
+	return true
+}
+
 func max32(a, b int32) int32 {
 	if a > b {
 		return a

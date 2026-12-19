@@ -145,6 +145,7 @@ type Mine struct {
 
 // Match is one entry of the player's match list.
 type Match struct {
+	Friendly   bool       `json:"friendly,omitempty"`
 	Tournament bool       `json:"tournament,omitempty"`
 	ID         string     `json:"id"`
 	Game       string     `json:"game"`
@@ -165,25 +166,56 @@ type Match struct {
 	HostUntil  *time.Time `json:"hostUntil"`
 	Actions    []string   `json:"actions"`
 
+	// The portal issues this reference to the Go controller, not the WebView.
+	DecisionRef string `json:"-"`
+
 	present       map[string]struct{}
 	appPairedNull bool
+}
+
+// An omitted reference means an older portal. A present but invalid or
+// repeated reference must never turn a checked decision into a legacy one.
+type decisionRefField string
+
+func (r *decisionRefField) UnmarshalJSON(data []byte) error {
+	var value string
+	if *r != "" || json.Unmarshal(data, &value) != nil || !gameRef.MatchString(value) {
+		return ErrProtocol
+	}
+	*r = decisionRefField(value)
+	return nil
 }
 
 // UnmarshalJSON records field presence for Home's strict contract. Mine uses
 // the same DTO but deliberately does not validate this Home-only metadata.
 func (m *Match) UnmarshalJSON(content []byte) error {
 	type plainMatch Match
-	decoded := plainMatch{}
-	if err := json.Unmarshal(content, &decoded); err != nil {
+	var wire struct {
+		plainMatch
+		Ref decisionRefField `json:"decisionRef"`
+	}
+	if err := json.Unmarshal(content, &wire); err != nil {
 		return err
 	}
+	decoded := wire.plainMatch
+	decoded.DecisionRef = string(wire.Ref)
 	fields, err := jsonFields(content)
 	if err != nil {
 		return err
 	}
 	decoded.present = make(map[string]struct{}, len(fields))
 	for name := range fields {
+		if name != "decisionRef" && strings.EqualFold(name, "decisionRef") {
+			return ErrProtocol
+		}
+		if name != "friendly" && strings.EqualFold(name, "friendly") {
+			return ErrProtocol
+		}
 		decoded.present[name] = struct{}{}
+	}
+	// A friendly flag is descriptive only. It never grants an action.
+	if decoded.Friendly && decoded.Tournament {
+		return ErrProtocol
 	}
 	if raw, ok := fields["appPaired"]; ok {
 		decoded.appPairedNull = bytes.Equal(bytes.TrimSpace(raw), []byte("null"))

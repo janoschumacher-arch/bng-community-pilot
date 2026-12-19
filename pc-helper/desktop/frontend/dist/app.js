@@ -12,7 +12,7 @@
     playerName: byId("player-name"), restoreNote: byId("restore-note"), portalAddress: byId("portal-address"),
     protection: byId("protection"), logoutButton: byId("logout-button"), refreshButton: byId("refresh-button"),
     createPanel: byId("create-panel"), createForm: byId("create-form"), createOpponent: byId("create-opponent"),
-    createMode: byId("create-mode"), createFormat: byId("create-format"),
+    createMode: byId("create-mode"), createFormat: byId("create-format"), createFriendly: byId("create-friendly"),
     createServer: byId("create-server"), createRoom: byId("create-room"),
     createButton: byId("create-button"), opponents: byId("opponent-options"), seekPanel: byId("seek-panel"),
     seekForm: byId("seek-form"), seekMode: byId("seek-mode"), seekServer: byId("seek-server"), seekRoom: byId("seek-room"),
@@ -41,7 +41,7 @@
   let announcedStatus = "";
   let invoking = false;
   let network, community, libraryFolder, pendingInvite, activePage = "network";
-  let creating = false, invitationPress, lostInvitations = new Map();
+  let creating = false, invitationPress, friendlyDraft, lostInvitations = new Map();
   let navigation = 0;
   const bridgeCall = (method,...args) => window.go.main.Bridge[method](...args);
   let homeTimer, polling = false, pollAfter = 0;
@@ -61,25 +61,48 @@
     byId("session-register").hidden = !expired;
     byId("session-register").disabled = byId("session-action").disabled = !!current.busy;
   }
+  // Share one timer and one in-flight read. The private overview precedes
+  // details, so a bracket alone never supplies a player's seat or permissions.
+  let visibilityCycle = 0, detailAfter = 0;
+  function visibleDetail() {
+    return activePage === "community" && window.go?.main?.Bridge?.PollDetail && community?.detailPoll?.();
+  }
   function waitingForPortal() {
-    return !document.hidden && current.auth?.signedIn && current.auth.sessionIssue !== "check" &&
-      !current.busy && !current.observation?.active &&
-      (activePage === "matches" || (activePage === "community" && community?.androidCodeVisible?.()) ||
+    if (document.hidden || current.busy || current.observation?.active || current.auth?.sessionIssue === "check") return false;
+    if (visibleDetail()) return true;
+    return current.auth?.signedIn &&
+      (activePage === "matches" || openSeries.waiting() ||
+       (activePage === "community" && community?.androidCodeVisible?.()) ||
        (activePage === "network" &&
         (network?.waitingInLobby() || current.ownSeek || current.matches?.some(m => ["reserved", "paired", "reported"].includes(m.state)))));
   }
   function scheduleHome() {
     clearTimeout(homeTimer);
     if (polling || !waitingForPortal() || !window.go?.main?.Bridge?.PollHome) return;
-    const wait = Math.min(2147483647, Math.max(20000, pollAfter - Date.now()));
+    const after = Math.max(current.auth?.signedIn ? pollAfter : 0, visibleDetail() ? detailAfter : 0);
+    const wait = Math.min(2147483647, Math.max(20000, after - Date.now()));
     homeTimer = setTimeout(async () => {
       if (!waitingForPortal()) return;
-      if (invoking || Date.now() < pollAfter) return scheduleHome();
+      const detail = visibleDetail(), visit = navigation, cycle = visibilityCycle;
+      if (invoking || current.auth?.signedIn && Date.now() < pollAfter ||
+          detail && Date.now() < detailAfter) return scheduleHome();
       polling = true;
       try {
-        // Only changed lists are published through the regular client:snapshot gate.
-        const delay = await bridgeCall("PollHome", current.revision);
-        if (delay > 0) pollAfter = Date.now() + delay * 1000;
+        if (current.auth?.signedIn) {
+          // Changed lists arrive through the regular client:snapshot gate.
+          const delay = await bridgeCall("PollHome", current.revision);
+          if (delay > 0) {
+            pollAfter = Date.now() + delay * 1000;
+            return;
+          }
+        }
+        const ready = () => detail && !invoking && visit === navigation && cycle === visibilityCycle &&
+          waitingForPortal() && detail.current();
+        if (!ready()) return;
+        const revision = current.revision;
+        const reply = await bridgeCall("PollDetail", revision, detail.action, detail.id);
+        if (reply?.retryAfter > 0) detailAfter = Date.now() + reply.retryAfter * 1000;
+        else if (revision === current.revision && ready()) detail.apply(reply);
       } catch {
         // A background failure must not displace the current action or its error.
       } finally {
@@ -88,7 +111,10 @@
       }
     }, wait);
   }
-  document.addEventListener("visibilitychange", scheduleHome);
+  document.addEventListener("visibilitychange", () => {
+    visibilityCycle++;
+    scheduleHome();
+  });
 
   function show(page) {
     navigation++;
@@ -96,6 +122,7 @@
     closeSeriesReview();
     closeSeek();
     closeRoomSearch();
+    if (page !== "matches" && friendlyDraft) clearFriendlyDraft();
     if (page !== "matches") { own.lobby = null; ui.seekLobby.hidden = true; }
     byId("seek-updated").hidden = true;
     clearRematch();
@@ -111,14 +138,14 @@
     if (page === "community" && !community && window.CommunityUI) {
       community = window.CommunityUI.mount(byId("community"), {invoke:communityCall,snapshot:()=>current,navigation:()=>navigation,
         scheduleHome, tournamentRoom:()=>network?.tournamentRoom?.(),
-        prepareCupRoom(target) {
+        prepareRoomTarget(target) {
           const available=()=>activePage==="community"&&!invoking&&!current.busy&&!document.hidden;
-          const select=available()&&network?.prepareCupRoom(target);
+          const select=available()&&network?.prepareRoomTarget(target);
           if (!select) return;
           return () => {
             if (!available() || !select()) return false;
             show("network");
-            network.focusCupRoom();
+            network.focusRoomTarget();
             return true;
           };
         },
@@ -166,7 +193,17 @@
       [name,view.serverText(server),room,mode === "roper" ? "Roper" : ""].filter(Boolean).join(" · ");
     byId("prepare-invite").hidden = !current.auth.signedIn;
   }
-  function invite(name,server,room,mode) {
+  function clearFriendlyDraft() {
+    friendlyDraft = null;
+    ui.createForm.reset();
+    renderCreation();
+  }
+  byId("close-friendly").onclick = () => {
+    if (!friendlyDraft || creating || invoking || current.busy) return;
+    clearFriendlyDraft();
+    ui.createOpponent.focus();
+  };
+  function invite(name,server,room,mode,source) {
     if (!name || name.toLowerCase() === current.auth.player?.toLowerCase()) return;
     if (!server) ({server,room} = network.invitationTarget());
     if (!current.auth.signedIn) {
@@ -181,8 +218,14 @@
     ui.createRoom.value = room;
     ui.createMode.value = mode === "roper" ? "roper" : "bng";
     ui.createFormat.value = "1";
+    friendlyDraft = source ? {game:{...source}, revision:current.auth.accountRevision,
+      key:invitationKey(name,mode,server,room), name} : null;
+    ui.createFriendly.checked = !!friendlyDraft;
     renderCreation();
-    ui.createOpponent.focus();
+    if (friendlyDraft) {
+      ui.createPanel.scrollIntoView({block:"center"});
+      (ui.createFormat.disabled ? byId("close-friendly") : ui.createFormat).focus({preventScroll:true});
+    } else ui.createOpponent.focus();
   }
 
   // The controller owns the invitation check, including retries after a lost
@@ -201,7 +244,7 @@
     const candidates = openInvitations(key).filter(m => !lost.known.has(m.id));
     lost.open = candidates.length;
     // Home alone cannot distinguish a series from an unrelated single game.
-    if (lost.bestOf === 3) return;
+    if (lost.friendly || lost.bestOf === 3) return;
     if (!lost.id && candidates.length === 1) {
       lost.id = candidates[0].id;
       lost.game = candidates[0].game;
@@ -214,7 +257,12 @@
     const entry = current.invitations?.find(m => invitationKey(m.opponent,m.mode,m.server,m.room) === key);
     const lost = lostInvitations.get(key);
     const bestOf = entry ? entry.bestOf ?? 1 : lost?.bestOf ?? Number(ui.createFormat.value);
-    const action = {key,args,bestOf,locked:!!(entry || lost),type:"send",note:""};
+    const savedFriendly = entry ? entry.friendly === true : lost?.friendly;
+    // This draft can never switch to a regular invitation, including while
+    // restoring a receipt for the same opponent, server and room.
+    const conflict = friendlyDraft && (entry || lost) && savedFriendly !== true;
+    const friendly = !!friendlyDraft || (savedFriendly ?? ui.createFriendly.checked);
+    const action = {key,args,bestOf,friendly,conflict,locked:!!(entry || lost),type:"send",note:""};
     if (!entry && (!lost || lost.waiting)) return action;
     if (entry?.state === "pending" || entry?.state === "ambiguous") {
       action.type = "check";
@@ -229,7 +277,9 @@
       }
       action.type = "refresh";
     }
-    if (lost?.bestOf === 3 && lost.open)
+    if (lost?.friendly && lost.open)
+      action.note = uiText("Das Portal hat die Einladung noch nicht als Freundschaftsspiel ohne Wertung bestätigt. Prüfe die Begegnungen. Kein erneuter Versand.");
+    else if (lost?.bestOf === 3 && lost.open)
       action.note = uiText("Das Format ist unbestätigt. Prüfe den Serienstand unter „Meine Begegnungen“. Es wird keine weitere Einladung gesendet.");
     else if (lost?.id) action.note = lost.open
       ? uiText("Die ursprüngliche Einladung ist nicht mehr offen. Eine andere Begegnung hat dieselben Angaben.")
@@ -240,7 +290,20 @@
     return action;
   }
   function creationError(a) {
-    if (a.bestOf === 1 || a.type === "show" || a.type === "refresh") return "";
+    if (a.conflict) return uiText("Für diese Paarung liegt bereits eine andere Einladung vor. Prüfe deine Begegnungen.");
+    if (friendlyDraft && (a.key !== friendlyDraft.key || a.args[0] !== friendlyDraft.name ||
+        (["send","check"].includes(a.type) && !seriesSource(friendlyDraft.game, friendlyDraft.revision))))
+      return uiText("Die Runde hat sich geändert. Prüfe den Serienstand erneut.");
+    if (a.type === "show" || a.type === "refresh") return "";
+    if (a.friendly) {
+      if (![1,3].includes(a.bestOf)) return uiText("Bitte wähle ein gültiges Format.");
+      if (typeof window.go?.main?.Bridge?.CreateFriendly !== "function")
+        return uiText("Diese Client-Version unterstützt keine Freundschaftsspiele.");
+      if (!Number.isSafeInteger(current.auth.accountRevision) || current.auth.accountRevision < 1 || current.auth.sessionIssue)
+        return uiText("Die Anmeldung hat sich geändert. Aktualisiere die Begegnungen vor der Einladung.");
+      return "";
+    }
+    if (a.bestOf === 1) return "";
     if (a.bestOf !== 3) return uiText("Bitte wähle ein gültiges Format.");
     if (typeof window.go?.main?.Bridge?.CreateBestOfThree !== "function")
       return uiText("Diese Client-Version unterstützt keine Best-of-3-Einladungen.");
@@ -252,15 +315,27 @@
     const a = creation();
     const check = a.type === "check" || a.type === "refresh";
     const error = creationError(a);
-    if (a.locked) ui.createFormat.value = String(a.bestOf);
+    if (a.locked) {
+      ui.createFormat.value = String(a.bestOf);
+      ui.createFriendly.checked = a.friendly;
+    }
     byId("create-series").hidden = a.bestOf !== 3;
     byId("create-note").hidden = !(error || a.note);
     byId("create-note").textContent = error || a.note;
     byId("create-note").classList.toggle("found", !!a.match);
-    byId("create-label").textContent = a.match ? uiText("Begegnung anzeigen") : check ? uiText("Einladung prüfen") : uiText("Begegnung erstellen");
+    byId("create-label").textContent = a.match ? uiText("Begegnung anzeigen") : check ? uiText("Einladung prüfen") :
+      a.friendly ? uiText("Ohne Wertung einladen") : uiText("Begegnung erstellen");
     ui.createButton.firstElementChild.className = "ic ic-" + (check ? "refresh" : "arrow");
     for (const field of ui.createForm.elements) field.disabled = creating || current.busy || !current.auth.signedIn;
-    if (a.locked) ui.createFormat.disabled = true;
+    byId("create-tag").hidden = !!friendlyDraft;
+    byId("close-friendly").hidden = !friendlyDraft;
+    byId("close-friendly").disabled = creating || current.busy || !current.auth.signedIn;
+    if (friendlyDraft) {
+      ui.createFriendly.checked = true;
+      for (const field of [ui.createOpponent,ui.createServer,ui.createRoom,ui.createMode,ui.createFriendly])
+        field.disabled = true;
+    }
+    if (a.locked) ui.createFormat.disabled = ui.createFriendly.disabled = true;
     if (error) ui.createButton.disabled = true;
   }
   byId("forget-invite").onclick = forgetInvite;
@@ -332,6 +407,7 @@
   async function checkInterruption(match) {
     if (invoking || activePage !== "matches") return;
     const decide = pairedDecision(match);
+    const account = current.auth.accountRevision;
     if (!decide()) return;
     invoking = true;
     let reply;
@@ -344,7 +420,7 @@
       show("community");
       community.match(match.id);
     } else if (route === "cancel") {
-      if (window.confirm(decisionQuestions.cancel) && decide(reply.data) === "cancel") invoke("Decision", match.id, "cancel");
+      if (window.confirm(decisionQuestions.cancel) && decide(reply.data) === "cancel") invoke("Decision", match.id, "cancel", "paired", account);
     } else {
       ui.errorText.textContent = uiText("Die Runde hat sich geändert. Bitte prüfe die Begegnung erneut.");
       ui.error.hidden = false;
@@ -434,18 +510,27 @@
     return review;
   }
 
+  // The local result may have a different clock. Only bind the two portal
+  // reports the guest saw, including any missing guest report.
+  function shownReview(m, account) {
+    return {accountRevision:account,game:m.game,winner:m.winner??null,seconds:m.seconds??null,
+      pcWinner:m.pcWinner??null,pcSeconds:m.pcSeconds??null};
+  }
+
   function reviewResult(event,match,stillHere,action="confirm",accepted) {
+    const account=current.auth.accountRevision;
     const available=()=>activePage==="network"&&!invoking&&!current.busy&&current.auth.signedIn&&
-      !current.auth.sessionIssue&&current.matches?.includes(match)&&stillHere();
+      !current.auth.sessionIssue&&account&&account===current.auth.accountRevision&&current.matches?.includes(match)&&stillHere();
     if(event.detail>1||!available()||!["confirm","dispute"].includes(action)||
       !view.matchActions(match).includes(action))return;
     const report=view.confirmationReport(match,current.auth.player);
     if(!report)return;
+    const shown=shownReview(match,account);
     const local=network?.resultReview?.(match);
     const question=[view.compareReports(match,local),local?.lines.join("\n"),report,decisionQuestions[action]].filter(Boolean).join("\n\n");
     if(window.confirm(question)&&available()&&network?.resultReview?.(match)?.key===local?.key){
       accepted?.();
-      invoke("Decision",match.id,action);
+      invoke("ReviewGuest",match.id,action,shown);
     }
   }
 
@@ -474,10 +559,40 @@
   }
 
   function seriesStep(m) {
-    if (m.hostState === "closed") return "";
+    if ((m.hostState || m.hostUntil) &&
+        !(m.hostState === "waiting" && Date.parse(m.hostUntil) > Date.now())) return "";
     if (view.canOpenNetwork(m,current.auth.player)) return "network";
     return m.state === "reserved" && m.role === "host" && !m.appPaired &&
       Date.parse(m.expires) > Date.now() && view.matchActions(m).includes("claim-host") ? "claim" : "";
+  }
+  function seriesStatus(badge, m) {
+    badge.className = badgeClass(m.state);
+    badge.textContent = m.state === "reserved" ? uiText("Reserviert") : m.appPaired === true ?
+      uiText("Android gekoppelt") : m.appPaired === false ? uiText("PC gekoppelt") : uiText("Gekoppelt");
+  }
+  // Both entry points use the current game, never the previous host device.
+  // The series and the current account have already been joined by openSeriesCard.
+  function seriesRoundReady(m, strictPair) {
+    if (!m || m.tournament || !["reserved","paired"].includes(m.state) ||
+        m.winner != null || m.pcWinner != null || m.seconds != null || m.pcSeconds != null ||
+        !(Date.parse(m.expires) > Date.now()) || current.reports?.some(r=>r.matchId === m.id) ||
+        m.hostState === "closed" || m.hostState === "playing" ||
+        m.appPaired != null && typeof m.appPaired !== "boolean" ||
+        m.appPaired && !(m.mode === "bng" && m.role === "guest" && m.state === "paired")) return false;
+    if (m.state === "reserved") {
+      const action = m.role === "host" ? "claim-host" : "cancel";
+      return !m.hostState && !m.hostUntil && Array.isArray(m.actions) &&
+        m.actions.length === 1 && m.actions[0] === action;
+    }
+    if (strictPair || m.appPaired) {
+      const required = [m.role === "host" ? "host-presence" : "cancel"];
+      if (m.mode === "bng") required.push("observe");
+      if (!Array.isArray(m.actions) || m.actions.length !== required.length ||
+          !required.every(action=>m.actions.includes(action))) return false;
+      if ((m.hostState || m.hostUntil) &&
+          !(m.hostState === "waiting" && Date.parse(m.hostUntil) > Date.now())) return false;
+    }
+    return !!seriesStep(m);
   }
   // Both series entry points require a fresh Home and a separate decision.
   // A lost claim receipt is not authority to open or to repeat the claim.
@@ -500,10 +615,18 @@
     const reload = byId("open-series-reload");
     const modes = [...dialog.querySelectorAll("[data-series-mode]")];
     const changed = uiText("Die Runde hat sich geändert. Prüfe den Serienstand erneut.");
-    let active;
+    let active, expiryTimer;
+    // The secret belongs to the outer dialog, outside the live series list.
+    const android = window.CommunityUI?.androidPairing?.(dialog,{
+      invoke:bridgeCall, snapshot:()=>current, navigation:()=>navigation, scheduleHome,
+      blocked:()=>invoking || !live(active) || active.pending,
+      notify:message=>{ if (live(active)) invalidate(active,message); }
+    });
 
     function close() {
+      clearTimeout(expiryTimer);
       active = null;
+      android?.retire();
       if (dialog.open) dialog.close();
       list.replaceChildren();
     }
@@ -521,11 +644,20 @@
       for (const b of [...modes,reload,...list.querySelectorAll("button")])
         b.disabled = pending || !!current.busy;
     }
-    function step(m) {
+    function step(m,ready) {
       if (m.tournament) return "cup";
+      // Older PC cards can omit both fields. Preserve their existing PC
+      // selector without inferring a device or granting code access.
+      if (!ready && (m.expires != null || m.appPaired != null)) return "";
       return network?.canSelectSeries() ? seriesStep(m) : "";
     }
+    function canReadCode(m,ready) {
+      return ready && m.mode === "bng" && m.role === "guest" && m.state === "reserved" &&
+        m.appPaired === false && !current.observation?.active && network?.canSelectSeries();
+    }
     function invalidate(review, message = changed) {
+      clearTimeout(expiryTimer);
+      android?.retire();
       review.rows = [];
       list.textContent = message;
       busy(review,false);
@@ -538,28 +670,59 @@
       if (!active.pending) syncCards(active);
       busy(active,active.pending);
     }
+    function waiting() {
+      return live(active) && (android?.visible() || active.rows.some(({m}) =>
+        !m.tournament && ["reserved","paired"].includes(m.state) && m.hostState !== "closed" &&
+        Date.parse(m.expires) > Date.now()));
+    }
+    // An unchanged Home snapshot need not emit an event. Expire the visible
+    // card locally, without an extra portal request or a second polling loop.
+    function scheduleExpiry(review) {
+      clearTimeout(expiryTimer);
+      const now = Date.now();
+      let next = Infinity;
+      for (const {m} of review.rows) {
+        if (m.tournament || !["reserved","paired"].includes(m.state)) continue;
+        for (const at of [Date.parse(m.expires),Date.parse(m.hostUntil)])
+          if (at > now) next = Math.min(next,at);
+      }
+      if (Number.isFinite(next)) expiryTimer = setTimeout(check,Math.min(2147483647,next-now));
+    }
     function syncCards(review) {
+      android?.update();
       for (const [i,candidate] of review.rows.entries()) {
         const {s,m} = candidate;
         const cardNow = view.openSeriesCard(current,s,m);
-        if (!cardNow || !!cardNow.appPaired !== !!m.appPaired) return invalidate(review);
+        if (!cardNow) return invalidate(review);
+        const ready = seriesRoundReady(cardNow,true);
+        if (cardNow.appPaired !== m.appPaired &&
+            !(candidate.ready && m.state === "reserved" && ready && cardNow.state === "paired"))
+          return invalidate(review);
         // An idle guest can see the host arrive without losing the dialog.
         // Replace only the affected row, never change a live button's action.
-        if (candidate.step !== step(cardNow) || m.state !== cardNow.state ||
-            (candidate.step === "claim" && m.expires !== cardNow.expires)) {
+        if (candidate.step !== step(cardNow,ready) || m.state !== cardNow.state ||
+            candidate.ready !== ready || candidate.canRead !== canReadCode(cardNow,ready) ||
+            m.expires !== cardNow.expires || m.hostState !== cardNow.hostState || m.hostUntil !== cardNow.hostUntil ||
+            candidate.waiting !== (cardNow.hostState === "waiting" && Date.parse(cardNow.hostUntil) > Date.now())) {
+          const focus = list.children[i].contains(document.activeElement) && document.activeElement;
           const replacement = {s,m:cardNow};
           review.rows[i] = replacement;
           list.children[i].replaceWith(card(review,replacement,i));
+          if (focus) {
+            const buttons = [...list.children[i].querySelectorAll("button")];
+            (buttons.find(b=>b.textContent === focus.textContent) || list.children[i].querySelector(".btn--primary"))?.focus();
+          }
         }
       }
+      scheduleExpiry(review);
     }
     async function follow(review, candidate, event, intent = "card") {
-      if (!live(review) || review.pending || current.busy || invoking || event.detail > 1 ||
+      if (!live(review) || review.pending || current.busy || invoking || android?.reading() || android?.visible() || event.detail > 1 ||
           !event.currentTarget.isConnected || !review.rows.includes(candidate)) return;
       const {s,m} = candidate;
       const eligible = target => target && (!m.tournament || target.state === m.state &&
         currentCupCard(target, review.revision) && !!target.appPaired === !!m.appPaired) && (intent === "card" ||
-        (step(target) === intent && !!target.appPaired === !!m.appPaired &&
+        (step(target,seriesRoundReady(target,true)) === intent && target.appPaired === m.appPaired &&
           (intent !== "claim" || target.expires === m.expires)));
       if (!eligible(view.openSeriesCard(current,s,m))) return check();
       const revision = current.revision;
@@ -588,7 +751,8 @@
         busy(review,false);
         return check();
       }
-      if (!result.paired || view.openSeriesCard(current,s,m) !== result.paired || step(result.paired) !== "network")
+      if (!result.paired || view.openSeriesCard(current,s,m) !== result.paired ||
+          step(result.paired,seriesRoundReady(result.paired,true)) !== "network")
         return invalidate(review,uiText(result.error) || changed);
       const index = review.rows.indexOf(candidate);
       busy(review,false);
@@ -603,24 +767,57 @@
       game.id = "open-series-game-" + index;
       info.append(game,node("span","tag",uiText("Best-of-3")));
       if (m.tournament) info.append(node("span","tag",uiText("Turnier")));
+      const ready = candidate.ready = seriesRoundReady(m,true);
+      const description = [game.id];
+      if (ready) {
+        const status = node("span");
+        seriesStatus(status,m);
+        status.classList.add("open-series-status");
+        status.id = "open-series-status-" + index;
+        info.append(status);
+        description.push(status.id);
+      }
       const score = node("p","open-series-score",m.host+" "+s.hostWins+" : "+s.guestWins+" "+m.opponent+
         (s.draws ? " · "+uiText("Remis")+" "+s.draws : ""));
       const role = node("p","",(m.role === "host" ? uiText("Du bist Gastgeber") : uiText("Du bist Gast"))+
         " · "+(s.rated ? uiText("Gewertet") : uiText("Ohne Wertung")));
+      role.id = "open-series-role-" + index;
+      description.push(role.id);
       row.append(info,score,role,node("p","meta",seekTerms(m)));
+      candidate.waiting = m.hostState === "waiting" && Date.parse(m.hostUntil) > Date.now();
+      const hostStatus = view.hostPresence(m);
+      if (hostStatus) {
+        const line = node("p","meta open-series-presence",hostStatus);
+        line.id = "open-series-presence-" + index;
+        row.append(line);
+        description.push(line.id);
+      }
       if (m.state === "reserved" && m.role === "guest")
         row.append(node("p","meta",uiText("Der Gastgeber muss die Partie noch übernehmen.")));
       const buttons = node("div","series-actions");
-      const next = candidate.step = step(m);
+      const next = candidate.step = step(m,ready);
       function add(label, intent, primary) {
         const button = actionButton(label,primary ? "btn--primary" : "btn--secondary",
           e=>follow(review,candidate,e,intent),false);
-        button.setAttribute("aria-describedby",game.id);
+        button.setAttribute("aria-describedby",description.join(" "));
         buttons.append(button);
       }
       add(uiText("Zur aktuellen Runde"),"card",!next);
       if (next === "cup") add(uiText("Zum Turnier"),next,true);
       else if (next) add(next === "network" ? uiText("Im Netzwerk öffnen") : uiText("Host übernehmen"),next,true);
+      candidate.canRead = canReadCode(m,ready);
+      if (candidate.canRead) {
+        const code = android?.offer(m,null,()=>{
+          if (!live(review) || !review.rows.includes(candidate)) return false;
+          const fresh = view.openSeriesCard(current,s,m);
+          return canReadCode(fresh,seriesRoundReady(fresh,true));
+        });
+        if (code) {
+          code.className = "btn btn--secondary";
+          code.setAttribute("aria-describedby",description.join(" "));
+          buttons.append(code);
+        }
+      }
       row.append(buttons);
       return row;
     }
@@ -634,7 +831,8 @@
         if (!s || s.mode !== mode || s.state !== "open" || s.paused !== false || s.bestOf !== 3 ||
             (cup ? s.kind !== "cup" || !window.CommunityUI.roundID(s.tournamentId) || ids.has(s.tournamentId) ||
                 current.matches?.some(m => m.id === s.tournamentId)
-              : !["regular","friendly","rematch","title","formal","qualifier"].includes(s.kind) || s.tournamentId !== undefined) ||
+              : !["regular","friendly","rematch","title","formal","qualifier"].includes(s.kind) ||
+                (s.kind === "friendly" && s.rated !== false) || s.tournamentId !== undefined) ||
             typeof s.rated !== "boolean" || ![0,1].includes(s.hostWins) || ![0,1].includes(s.guestWins) ||
             !Number.isSafeInteger(s.draws) || s.draws < 0 ||
             (s.id === s.matchId && (s.hostWins || s.guestWins || s.draws)) ||
@@ -652,6 +850,8 @@
     async function load(mode, refresh = false) {
       const review = active;
       if (!live(review) || review.pending || invoking || current.busy) return;
+      clearTimeout(expiryTimer);
+      android?.retire();
       review.mode = mode;
       review.rows = [];
       for (const b of modes) b.setAttribute("aria-pressed",String(b.dataset.seriesMode === mode));
@@ -679,7 +879,11 @@
       } catch {
         if (live(review)) list.textContent = uiText("Für diese Runde ist kein Serienstand verfügbar.");
       } finally {
-        if (live(review)) busy(review,false);
+        if (live(review)) {
+          busy(review,false);
+          scheduleExpiry(review);
+          scheduleHome();
+        }
       }
     }
     trigger.onclick = event => {
@@ -700,7 +904,7 @@
     dialog.oncancel = e => { e.preventDefault(); close(); };
     dialog.onclose = () => { if (!dialog.open) close(); };
     document.addEventListener("visibilitychange", () => { if (document.hidden) close(); });
-    return {check,close};
+    return {check,close,waiting};
   })();
 
   // Community resolves the round from the current Home snapshot. Accept
@@ -761,6 +965,7 @@
     const rows = current.matches?.filter(m => m.id === expected.id);
     const source = rows?.length === 1 && rows[0];
     if (!source || source.tournament || source.state !== "confirmed" || !!source.appPaired !== !!expected.appPaired ||
+        !!source.friendly !== !!expected.friendly ||
         !(source.role === "host" && source.host === current.auth.player ||
           source.role === "guest" && source.opponent === current.auth.player) ||
         ["game","mode","role","host","opponent","server","room","winner"].some(k => source[k] !== expected[k])) return null;
@@ -786,6 +991,7 @@
   const readingNextCode = () => seriesAndroid?.reading() || seriesAndroid?.visible();
   function closeSeriesReview() {
     if (!seriesReview) return;
+    clearTimeout(seriesReview.expiry);
     seriesReview = null;
     seriesAndroid?.retire();
     if (seriesDialog.open) seriesDialog.close();
@@ -805,7 +1011,7 @@
     const s = data.series;
     const bngGuest = source.mode === "bng" && source.role === "guest";
     if (!fallback || data.nextRoundReady !== true || !s || s.state !== "open" || s.paused !== false ||
-        (s.kind !== "regular" && !(s.kind === "rematch" && s.rated === true)) ||
+        (s.kind !== "regular" && !(s.kind === "rematch" && s.rated === true) && !(s.kind === "friendly" && s.rated === false)) ||
         (source.appPaired && !bngGuest) || s.bestOf !== 3 || s.mode !== source.mode || typeof s.rated !== "boolean" ||
         ![0,1].includes(s.hostWins) || ![0,1].includes(s.guestWins) || !Number.isSafeInteger(s.draws) || s.draws < 0 ||
         !window.CommunityUI.roundID(s.id) || !window.CommunityUI.roundID(s.matchId) ||
@@ -816,26 +1022,7 @@
         ["role","host","opponent","server","room"].some(k=>initial[k] !== source[k])) return;
     function resolve() {
       const row = view.openSeriesCard(current,s,initial);
-      if (!row || !["paired","reserved"].includes(row.state) || row.seconds != null || row.pcSeconds != null ||
-          row.hostState === "closed" || row.hostState === "playing" || row.winner != null || row.pcWinner != null ||
-          !(Date.parse(row.expires) > Date.now()) || current.reports?.some(r=>r.matchId === row.id)) return;
-      if (row.appPaired && !(bngGuest && row.appPaired === true && row.state === "paired")) return;
-      if (row.state === "reserved") {
-        const action = row.role === "host" ? "claim-host" : "cancel";
-        if (row.hostState || row.hostUntil || row.actions?.length !== 1 || row.actions[0] !== action) return;
-        return row;
-      }
-      // The previous round's pairing grants no rights for the next one.
-      // BnG observes both players. Roper only grants the role-specific action.
-      if (source.appPaired || row.appPaired || s.kind === "rematch") {
-        const required = [row.role === "host" ? "host-presence" : "cancel"];
-        if (row.mode === "bng") required.push("observe");
-        if (!Array.isArray(row.actions) || row.actions.length !== required.length ||
-            !required.every(action=>row.actions.includes(action))) return;
-        if ((row.hostState || row.hostUntil) &&
-            !(row.hostState === "waiting" && Date.parse(row.hostUntil) > Date.now())) return;
-      }
-      return seriesStep(row) ? row : null;
+      return seriesRoundReady(row,source.appPaired || s.kind === "rematch") ? row : null;
     }
     if (!resolve()) return;
     const block = node("section","open-series-card");
@@ -849,14 +1036,17 @@
     host.id = "series-next-host";
     status.id = "series-next-status";
     pairing.append(host,status);
+    const presence = node("p","meta");
+    presence.id = "series-next-presence";
     const description = [title.id,host.id,status.id].join(" ");
     const buttons = node("div","series-actions");
     fallback.replaceWith(block);
     fallback.classList.add("btn--secondary");
     buttons.append(fallback);
-    block.append(info,pairing,buttons);
+    block.append(info,pairing,presence,buttons);
     let displayed;
     function changed(error) {
+      clearTimeout(review.expiry);
       seriesAndroid?.retire();
       review.syncNext = null;
       review.pending = false;
@@ -897,22 +1087,26 @@
     function sync() {
       if (review.pending) return;
       const row = resolve();
+      clearTimeout(review.expiry);
       const refocus = seriesAndroid?.visible() || displayed?.code === document.activeElement;
       seriesAndroid?.update();
       if (!row || displayed && !matches(row,displayed.row) &&
           !(displayed.row.state === "reserved" && row.state === "paired")) return changed();
+      const due = Math.min(Date.parse(row.expires),row.hostState === "waiting" ? Date.parse(row.hostUntil) : Infinity);
+      review.expiry = setTimeout(() => {
+        if (live() && review.syncNext === sync) sync();
+      },Math.min(2147483647,Math.max(0,due-Date.now())));
+      const message = view.hostPresence(row);
+      if (presence.textContent !== message) presence.textContent = message;
+      presence.hidden = !message;
       fallback.disabled = !!current.busy;
       if (!displayed || !matches(row,displayed.row)) {
         // The host can change devices between rounds. Only describe the
         // verified successor, even while the old result is still visible.
-        const reserved = row.state === "reserved";
-        status.className = reserved ? "badge badge--coupled" : "badge badge--paired";
-        status.textContent = reserved ? uiText("Reserviert") : row.appPaired === true ?
-          uiText("Android gekoppelt") : row.appPaired === false ? uiText("PC gekoppelt") : uiText("Gekoppelt");
+        seriesStatus(status,row);
         const intent = seriesStep(row);
         const button = intent ? actionButton(uiText(intent === "claim" ? "Host übernehmen" : "Im Netzwerk öffnen"),
           "btn--primary", e=>advance(e,row),false) : null;
-        button?.setAttribute("aria-describedby",description);
         const code = bngGuest && row.state === "reserved" && seriesAndroid?.offer(row,null,
           ()=>live() && !review.pending && matches(resolve(),row));
         if (code) {
@@ -924,7 +1118,10 @@
         displayed = {row,button,code};
         if (refocus) button?.focus();
       }
-      if (displayed.button) displayed.button.disabled = !!current.busy;
+      if (displayed.button) {
+        displayed.button.disabled = !!current.busy;
+        displayed.button.setAttribute("aria-describedby",message ? description+" "+presence.id : description);
+      }
       if (displayed.code) displayed.code.disabled = !!current.busy || !!seriesAndroid.reading();
     }
     review.changed = changed;
@@ -987,7 +1184,7 @@
     if (scope) resultNext(review,m,data,fallback,live);
   }
 
-  function rematchButtons(box, m, stillHere) {
+  function rematchButtons(m, stillHere, add) {
     if (m?.state !== "confirmed" || m.tournament) return;
     const ready = event => event.detail <= 1 && event.currentTarget.isConnected && !document.hidden &&
       !invoking && !current.busy && !current.auth.sessionIssue && current.matches?.includes(m) && stillHere();
@@ -995,15 +1192,33 @@
         ["android","pc","draw"].includes(m.winner) && m.game && m.room &&
         ["FRAG_NET","NETWORKS_333"].includes(m.server) && m.host && m.opponent &&
         m.host.toLowerCase() !== m.opponent.toLowerCase() && seriesSource(m,current.auth.accountRevision)) {
-      box.append(actionButton(uiText("Serie & Revanche"), "btn--small", event => {
+      add("series", uiText("Serie & Revanche"), "btn--small", event => {
         if (ready(event)) reviewSeries(m,stillHere);
-      }, !!current.busy));
+      }, !!current.busy);
     }
-    const separate = actionButton(uiText("Separate Einladung als Gast"), "btn--secondary", event => {
+    if (m.friendly === true) {
+      const account = current.auth.accountRevision;
+      const eligible = () => window.CommunityUI?.roundID(m.id) && ["bng","roper"].includes(m.mode) &&
+        ["FRAG_NET","NETWORKS_333"].includes(m.server) && ["android","pc","draw"].includes(m.winner) &&
+        m.game && m.room && m.opponent && m.host && m.host.toLowerCase() !== m.opponent.toLowerCase() &&
+        seriesSource(m,account);
+      if (!eligible()) return;
+      const again = add("friendly", uiText("Neues Freundschaftsspiel"), "btn--secondary", event => {
+        if (!ready(event) || !eligible() || creating) return;
+        const other = m.role === "host" ? m.opponent : m.host;
+        invite(other,m.server,m.room,m.mode,m);
+      }, !!current.busy || !!current.auth.sessionIssue);
+      const note = uiText("Prüfe zuerst die laufende Serie. Die neue Einladung ist ein eigenes Spiel ohne Wertung.");
+      again.setAttribute("aria-description", note);
+      return node("p","separate-invite-warning",note);
+    }
+    const separate = add("invite", uiText("Separate Einladung als Gast"), "btn--secondary", event => {
       if (ready(event)) rematch(m);
     }, !!current.busy || !!current.auth.sessionIssue);
-    separate.title = uiText("Diese Einladung ist unabhängig von der bisherigen Serie.");
-    box.append(separate);
+    const warning = uiText("Bei einer separaten Einladung kann das nächste Spiel auch nach einem Freundschaftsspiel für die Rangliste zählen.");
+    separate.title = uiText("Diese Einladung ist unabhängig von der bisherigen Serie.") + " " + warning;
+    separate.setAttribute("aria-description", warning);
+    return node("p", "separate-invite-warning", warning);
   }
   async function rematch(previous, linked) {
     if (invoking || current.busy || !current.auth.signedIn || previous?.state !== "confirmed" ||
@@ -1024,7 +1239,7 @@
       // Only the caller's receipt identifies the requested league rematch.
       // Unverified responses still require manual inspection in Matches.
       if (rows.length === 1 && !reply.rematch.unverified && rows[0].role === "guest" &&
-          network.showReturn(previous,rows[0],scope)) return;
+          network.showReturn(previous,rows[0],scope,linked.format)) return;
       show("matches");
     }
     if (rows.length === 1 && !reply.rematch.unverified) {
@@ -1052,6 +1267,42 @@
     panel.scrollIntoView({block:"center",behavior:"instant"});
   }
 
+  // A single timer serves all Android guest cards in the current Home
+  // snapshot. Refresh the affected controls without recreating the list.
+  const androidCards = new Map();
+  let hostTimer;
+  function syncHostExpiry() {
+    clearTimeout(hostTimer);
+    const now = Date.now();
+    let due = Infinity;
+    for (const [match, sync] of androidCards) {
+      sync();
+      const end = view.hostDeadline(match);
+      if (end > now && view.hostReady(match)) due = Math.min(due, end);
+    }
+    if (!document.hidden && Number.isFinite(due)) hostTimer = setTimeout(() => {
+      syncHostExpiry();
+      network?.hostExpiry();
+    }, Math.min(due - now, 2147483647));
+  }
+  document.addEventListener("visibilitychange",syncHostExpiry);
+
+  // A failed refresh can leave the guest without any actions. Keep the
+  // explanation on the exact private card, independent of its buttons.
+  function guestNotice(match) {
+    const {auth,matches} = current;
+    if (!match?.reviewNotice || typeof match.reviewNotice !== "string" ||
+        !auth.signedIn || auth.sessionIssue || !Number.isSafeInteger(auth.accountRevision) || auth.accountRevision < 1 ||
+        !auth.player || match.role !== "guest" || match.opponent !== auth.player || !match.host ||
+        match.host.toLowerCase() === auth.player.toLowerCase() || !window.CommunityUI?.roundID(match.id) ||
+        !match.game || !match.room || !["FRAG_NET","NETWORKS_333"].includes(match.server) ||
+        !["bng","roper"].includes(match.mode) || !matches?.includes(match) ||
+        matches.filter(row => row.id === match.id).length !== 1) return null;
+    const notice = node("p", "match-review-notice", uiText(match.reviewNotice));
+    notice.setAttribute("role","status");
+    return notice;
+  }
+
   function matchCard(match, busy, deliveryReports) {
     // Some portal versions keep offering "observe" after a guest has
     // already reported. An outstanding guest decision needs a review,
@@ -1069,6 +1320,8 @@
       ? uiText("Bestätigung des Gasts ausstehend") : uiText(match.stateText);
     badges.append(node("span", badgeClass(match.state), state || match.state || uiText("Unbekannt")));
     badges.append(node("span", match.mode === "roper" ? "mode mode--roper" : "mode", view.modeText(match.mode)));
+    if (match.friendly === true && !match.tournament)
+      badges.append(node("span", "badge badge--live", uiText("Freundschaftsspiel ohne Wertung")));
     if (actions.length) badges.append(node("span", "badge badge--action ic-alert", uiText("Handlungsbedarf")));
     title.append(badges);
     head.append(title, node("span", "badge badge--pc", uiText(match.roleText) || uiText("Unbekannte Rolle")));
@@ -1106,7 +1359,8 @@
     const review = guestReview(match,reports,delta);
 
     const hostFacts = node("dl", "host-facts");
-    hostFacts.append(fact(uiText("Hoststatus"), uiText(match.hostStateText) || uiText("Kein Hoststatus")));
+    const presence = fact(uiText("Hoststatus"), uiText(match.hostStateText) || uiText("Kein Hoststatus"));
+    hostFacts.append(presence);
     if (view.hasHostExpiry(match)) hostFacts.append(fact(uiText("Hoststatus gültig bis"), view.formatTime(match.hostUntil)));
 
     const buttons = node("div", "actions match-actions");
@@ -1120,10 +1374,27 @@
       }, busy));
     }
     else if (match.state === "confirmed") {
-      rematchButtons(buttons,match,() => activePage === "matches");
+      const warning = rematchButtons(match,() => activePage === "matches",(_id,...args) => {
+        const control = actionButton(...args);
+        buttons.append(control);
+        return control;
+      });
+      if (warning) reports.append(warning);
     }
+    let enter;
     if (!guestReported && view.canOpenNetwork(match, current.auth.player)) {
-      buttons.append(actionButton(uiText("Im Netzwerk öffnen"), "", () => item.isConnected && openNetwork(match), busy));
+      enter = actionButton(uiText("Im Netzwerk öffnen"), "", () => item.isConnected && openNetwork(match), busy);
+      buttons.append(enter);
+    }
+    if (match.appPaired && match.state === "paired" && match.role === "guest") {
+      androidCards.set(match, () => {
+        if (view.hostReady(match)) return;
+        enter?.remove();
+        const text = view.hostDeadline(match) <= Date.now() && (!match.hostState || match.hostState === "waiting") ?
+          uiText("Abgelaufen") : match.hostState === "playing" ? uiText("Spiel läuft") :
+          match.hostState === "closed" ? uiText("Beendet") : uiText("Hoststatus unbekannt");
+        presence.lastElementChild.textContent = text;
+      });
     }
     for (const action of actions) {
       if (action === "claim-host") {
@@ -1151,16 +1422,23 @@
           if (item.isConnected && event.detail <= 1) checkInterruption(match);
         }, busy || !pairedDecision(match)()));
       } else {
+        const account = current.auth.accountRevision;
+        if (action === "cancel" && (match.state !== "reserved" || match.role !== "guest" || !account)) continue;
+        const shown = action === "cancel" ? null : shownReview(match,account);
         const report = action === "confirm" && view.confirmationReport(match, current.auth.player);
         const control = actionButton(decisionLabels[action], action === "cancel" ? "btn--danger" : "", event => {
           const available = () => !invoking && !current.busy && item.isConnected && activePage === "matches" &&
             current.auth.signedIn && !current.auth.sessionIssue && current.matches.includes(match) &&
+            account && account === current.auth.accountRevision && (shown || match.state === "reserved") &&
             current.matches.filter(row => row.id === match.id).length === 1;
           if (event.detail > 1 || !available()) return;
           const local = report ? review?.read() : null;
           if (local === false) return;
           const question = report ? [view.compareReports(match,local),local?.lines.join("\n"),report,decisionQuestions[action]].filter(Boolean).join("\n\n") : decisionQuestions[action];
-          if (window.confirm(question) && available() && (!report || review?.read() === local)) invoke("Decision", match.id, action);
+          if (window.confirm(question) && available() && (!report || review?.read() === local)) {
+            if (shown) invoke("ReviewGuest", match.id, action, shown);
+            else invoke("Decision", match.id, "cancel", "reserved", account);
+          }
         }, busy || (action === "confirm" && !report));
         if (review && action === "confirm") review.confirm = control;
         buttons.append(control);
@@ -1168,7 +1446,10 @@
     }
     buttons.append(actionButton(uiText("Details & Meldung"), "btn--secondary", () => {show("community");community.match(match.id);}, busy));
     buttons.append(actionButton(uiText("Im Browser öffnen"), "btn--secondary", () => invoke("OpenMatch", match.id), busy));
-    item.append(head, facts, reports, hostFacts, buttons);
+    item.append(head, facts, reports, hostFacts);
+    const notice = guestNotice(match);
+    if (notice) item.append(notice);
+    item.append(buttons);
     return item;
   }
 
@@ -1596,6 +1877,7 @@
     if (accountChanged || snapshot.auth.sessionIssue !== current.auth.sessionIssue) dismissedIssue = "";
     if (current.auth.signedIn && (!snapshot.auth.signedIn || accountChanged)) {
       forgetInvite();
+      friendlyDraft = null;
       ui.createForm.reset();
       lostInvitations = new Map();
       clearRematch();
@@ -1646,8 +1928,11 @@
     ui.loading.hidden = !snapshot.status;
     ui.loading.classList.toggle("notice--loading", snapshot.busy);
     ui.loadingText.textContent = uiText(snapshot.status) || "";
-    ui.error.hidden = !snapshot.error;
-    ui.errorText.textContent = uiText(snapshot.error) || "";
+    // The same receipt warning can arrive in both fields. Do not echo
+    // a private card's notice at the top of every portal page.
+    const cardError = snapshot.error && matches.some(m => m.reviewNotice === snapshot.error);
+    ui.error.hidden = !snapshot.error || !!cardError;
+    ui.errorText.textContent = cardError ? "" : uiText(snapshot.error) || "";
 
     for (const element of byId("portal-panels").querySelectorAll("button, input, select")) {
       if (!element.closest("#pilot-info")) element.disabled = snapshot.busy;
@@ -1671,7 +1956,9 @@
     ui.empty.hidden = !signedIn || snapshot.busy || !!snapshot.error || matches.length !== 0;
     ui.unavailable.hidden = !signedIn || snapshot.busy || !snapshot.error || matches.length !== 0;
     network?.update(snapshot);
+    androidCards.clear();
     ui.list.replaceChildren(...matches.map((match) => matchCard(match, snapshot.busy, Array.isArray(snapshot.reports) ? snapshot.reports : [])));
+    syncHostExpiry();
     ui.list.hidden = matches.length === 0;
     if (focused && signedIn) {
       const same = matches.filter(m => m.id === focused.id && m.game === focused.game);
@@ -1698,8 +1985,8 @@
     // snapshot arrives. The controller independently rejects duplicates too.
     if (invoking || (current.busy && method !== "Snapshot")) return;
     invoking = true;
-    const invitation = method === "CreateMatch" || method === "CreateBestOfThree";
-    const login = ["Refresh","AcceptSeek","ClaimHost","ClaimSeriesHost","StartSeek","StopSeek","LinkedRematch","Decision"].includes(method) || invitation ? current.auth : null;
+    const invitation = method === "CreateMatch" || method === "CreateBestOfThree" || method === "CreateFriendly";
+    const login = ["Refresh","AcceptSeek","ClaimHost","ClaimSeriesHost","StartSeek","StopSeek","LinkedRematch","Decision","ReviewGuest"].includes(method) || invitation ? current.auth : null;
     const stale = () => login && ["player","portal","accountRevision","signedIn","sessionIssue"]
       .some(key => login[key] !== current.auth[key]);
     try {
@@ -1777,13 +2064,13 @@
   ui.createForm.addEventListener("change", renderCreation);
   ui.createButton.addEventListener("pointerdown", () => {
     const a = creation();
-    invitationPress = {owner:lostInvitations,key:a.key,bestOf:a.bestOf,type:a.type,id:a.match?.id};
+    invitationPress = {owner:lostInvitations,draft:friendlyDraft,key:a.key,bestOf:a.bestOf,friendly:a.friendly,type:a.type,id:a.match?.id};
   });
   ui.createButton.addEventListener("click", event => {
     const before = invitationPress, a = creation();
     invitationPress = null;
-    if (event.detail > 1 || (event.detail && before && (before.owner !== lostInvitations ||
-        before.key !== a.key || before.bestOf !== a.bestOf || before.type !== a.type || before.id !== a.match?.id))) event.preventDefault();
+    if (event.detail > 1 || (event.detail && before && (before.owner !== lostInvitations || before.draft !== friendlyDraft ||
+        before.key !== a.key || before.bestOf !== a.bestOf || before.friendly !== a.friendly || before.type !== a.type || before.id !== a.match?.id))) event.preventDefault();
   });
   ui.createForm.addEventListener("submit", async event => {
     event.preventDefault();
@@ -1806,14 +2093,19 @@
       } else {
         // A snapshot can reach us before the bridge reports a broken reply.
         // Track it now, but only show the fallback if the call actually fails.
-        const lost = {known:new Set((current.matches || []).map(m => m.id)),waiting:true,bestOf:a.bestOf};
+        const lost = {known:new Set((current.matches || []).map(m => m.id)),waiting:true,bestOf:a.bestOf,friendly:a.friendly};
         if (a.type === "send") owner.set(a.key,lost);
         const [name,mode,server,room] = a.args;
         const focus = afterReservation({name,mode,server,room,role:"guest"});
-        const reply = a.bestOf === 3 ? await invoke("CreateBestOfThree", ...a.args, current.auth.accountRevision)
+        const reply = a.friendly ? await invoke("CreateFriendly", ...a.args, a.bestOf, current.auth.accountRevision)
+          : a.bestOf === 3 ? await invoke("CreateBestOfThree", ...a.args, current.auth.accountRevision)
           : await invoke("CreateMatch", ...a.args);
         if (owner !== lostInvitations) return;
-        if (creation().key === a.key) focus(reply);
+        // A regular reservation with the same players is not proof of an
+        // unrated game. Only the controller's checked receipt can focus it.
+        if (creation().key === a.key && (!a.friendly || reply?.invitations?.some(e =>
+            e.friendly === true && e.bestOf === a.bestOf && e.state === "found" &&
+            e.matchId === reply.focusMatchId && invitationKey(e.opponent,e.mode,e.server,e.room) === a.key))) focus(reply);
         if (reply === null && !current.invitations?.some(e => invitationKey(e.opponent,e.mode,e.server,e.room) === a.key)) {
           lost.waiting = false;
           trackLostInvitation(a.key,lost);
@@ -2086,13 +2378,15 @@
   window.addEventListener("DOMContentLoaded", () => {
     window.PilotInfo.mount({show, bridgeCall});
     network = window.NetworkUI.mount(byId("network"), {
-      invoke,bridgeCall,show,invite,rematchButtons,checkSeriesReview,checkOpenSeries:openSeries.check,search,scheduleHome,reviewLobbyMatch,reviewResult,syncGuestReviews,
+      navigation:()=>navigation,
+      invoke,bridgeCall,show,invite,rematchButtons,checkSeriesReview,checkOpenSeries:openSeries.check,search,scheduleHome,reviewLobbyMatch,reviewResult,syncGuestReviews,guestNotice,
       lobbySeek,checkLobbySeek,syncRoomSearch,syncCupRoom:()=>community?.syncCupRoom?.(),
-      backToCup(target){
+      backToCommunity(target){
         if(activePage!=="network"||invoking||current.busy||target.account!==current.auth.accountRevision||
-          !current.auth.signedIn||current.auth.sessionIssue)return;
+          current.auth.sessionIssue||(target.preview?target.portal!==current.auth.portal:!current.auth.signedIn))return;
         show("community");
-        community.fromRoom(target.id,target.page);
+        if(target.preview)community.returnToChat(target);
+        else community.fromRoom(target.id,target.page);
         return true;
       },
       organize(room,currentRoom){
@@ -2106,6 +2400,12 @@
         show("community");
         const page=navigation;
         community.tournament(match,account,()=>navigation===page&&currentResult());
+      },
+      duelProfile(name,mode,currentResult,id){
+        if(invoking||current.busy||activePage!=="network"||!currentResult())return;
+        show("community");
+        const page=navigation;
+        community.duelProfile(name,mode,()=>navigation===page&&!document.hidden&&currentResult(),id);
       },
       profile(name){show("community");community?.profile?.(name);}
     });

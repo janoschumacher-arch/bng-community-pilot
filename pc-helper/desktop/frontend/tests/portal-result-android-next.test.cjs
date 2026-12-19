@@ -6,8 +6,8 @@ const {auth,button,config,desktop,dismiss,id,refresh,twice}=require("./portal-re
 
 // The previous and current rounds have independent Android bindings.
 // The second Community request returns a mask, never a real code.
-async function guest(t,kind="regular"){
-  const ui=await desktop(t,"bng","guest");
+async function guest(t,kind="regular",clockAt){
+  const ui=await desktop(t,"bng","guest",undefined,clockAt);
   const {page,next,series,reserved,similar,open,set}=ui;
   const previous={...ui.previous,appPaired:true};
   const paired={...ui.paired,appPaired:true};
@@ -87,6 +87,51 @@ test("The BnG next-round status follows only the new host device, even when the 
     await untouched();
     await calls();
   }
+});
+
+test("An Android host can start waiting and renew the next round without losing guest focus",config,async t=>{
+  const now=Date.parse("2030-01-01T12:00:00Z");
+  const {page,previous,reserved,paired,similar,review,next,dialog,status,play,current,code,home,calls,untouched}=
+    await guest(t,"rematch",now);
+  const presence=next.locator("#series-next-presence");
+  const waiting=ms=>({...paired,hostState:"waiting",hostStateText:"Wartet im Spiel",
+    hostUntil:new Date(now+ms).toISOString()});
+  const unrelated={...similar,hostState:"waiting",hostUntil:new Date(now+300000).toISOString()};
+  const verify=async row=>{
+    const until=await page.evaluate(value=>new Date(value).toLocaleString("de-DE"),row.hostUntil);
+    assert.equal(await presence.innerText(),"Hoststatus · Wartet im Spiel · Gültig bis "+until);
+    assert.equal(await status.textContent(),"Android gekoppelt");
+    assert.ok(await play.isVisible()&&await play.isEnabled());
+    const description=(await play.getAttribute("aria-describedby")||"").split(/\s+/);
+    for(const name of ["game","host","status","presence"])assert.ok(description.includes("series-next-"+name),name);
+  };
+  await review(reserved,{},[previous,unrelated,reserved]);
+  assert.ok(await code.isVisible()&&await presence.isHidden());
+  await home({matches:[unrelated,paired,previous]});
+  assert.ok(await play.isVisible()&&await code.isHidden()&&await presence.isHidden());
+  const initial=waiting(30000),extended=waiting(120000);
+  await current.focus();
+  await home({matches:[previous,initial,unrelated]});
+  await verify(initial);
+  assert.ok(await current.evaluate(b=>document.activeElement===b));
+  await play.focus();
+  await home({matches:[extended,unrelated,previous]});
+  await verify(extended);
+  assert.ok(await play.evaluate(b=>document.activeElement===b));
+  await page.clock.fastForward(31000);
+  if(process.env.BNG_TEST_SCREENSHOTS)
+    await next.screenshot({path:path.join(process.env.BNG_TEST_SCREENSHOTS,"Host-Folgerunde.png")});
+  await verify(extended);
+  assert.ok(await play.evaluate(b=>document.activeElement===b));
+  const retired=await play.elementHandle();
+  // No new Home snapshot arrives when the extended deadline passes.
+  await page.clock.fastForward(90000);
+  assert.ok(await dialog.isVisible()&&await play.isHidden()&&await status.isHidden()&&await presence.isHidden());
+  assert.match(await next.innerText(),/Die Runde hat sich geändert/);
+  await retired.evaluate(b=>b.click());
+  await retired.dispose();
+  await untouched();
+  await calls();
 });
 
 test("A delayed round code cannot replace an Android pairing or reopen a closed series",config,async t=>{

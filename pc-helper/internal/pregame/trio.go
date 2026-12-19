@@ -19,6 +19,7 @@ type Trio struct {
 	cfg       Config
 	local     player
 	choices   []team
+	voices    map[string]string
 	terrain   Terrain
 	preset    [sha256.Size]byte
 	key       [16]byte
@@ -85,6 +86,7 @@ func newGroup(cfg Config, size int) (*Trio, error) {
 		return nil, errTeam
 	}
 	s.choices = choices
+	s.voices = teamVoices(cfg.GameFolder, choices)
 	base := &Session{cfg: cfg}
 	base.maps, base.profiles = catalog(cfg.GameFolder)
 	rules, err := base.readSettings(trioSettings())
@@ -232,6 +234,7 @@ func (s *Trio) Snapshot() Snapshot {
 	default:
 		v.Status = "Warte auf den Start durch den Gastgeber."
 	}
+	v.previewChoices(s.choices, s.voices)
 	return v
 }
 

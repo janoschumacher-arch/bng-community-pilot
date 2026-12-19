@@ -1,4 +1,4 @@
-Third-party notices for BnG Community - Pilot 0.2.47 (P3)
+Third-party notices for BnG Community - Pilot 0.2.85 (P4)
 
 The Windows desktop client uses the system WebView2 runtime and DirectPlay.
 The game, Worm2NAT and the Microsoft runtimes are supplied separately.

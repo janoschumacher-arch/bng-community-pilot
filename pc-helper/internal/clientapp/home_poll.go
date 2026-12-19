@@ -59,10 +59,15 @@ func (c *Controller) PollHome(revision uint64) int {
 			c.pollAfter = time.Now().Add(api.RetryAfter)
 			delay = waitSeconds(api.RetryAfter)
 		case err == nil && home.Player == stored.Player:
+			c.decisionChecks = nil
 			matches, opponents, own, seeking, hosts := homeLists(home)
 			before := c.accountRevision
-			unverified := c.restored && c.verifiedMatches == nil
+			unverified := c.awaitingHomeLocked()
+			c.homePending = false
 			c.recordMatchesLocked(matches)
+			if !unverified && before == c.accountRevision {
+				c.keepReviewNoticesLocked(matches)
+			}
 			changed = unverified || before != c.accountRevision
 			// A later command can have failed with the same network error.
 			// Clear only the notice left by the initial offline restore.
@@ -89,9 +94,37 @@ func (c *Controller) PollHome(revision uint64) int {
 	return delay
 }
 
+// An automatic poll can race the rendering of the first conflict notice.
+// Keep it only for the same verified, unchanged round. A foreground refresh
+// replaces the list. The separate receipt and offline holds still expire
+// on the next successful read.
+func (c *Controller) keepReviewNoticesLocked(matches []MatchView) {
+	for _, old := range c.matches {
+		switch old.ReviewNotice {
+		case guestReportArrived, reservationTaken, reviewChanged:
+		default:
+			continue
+		}
+		if !c.verifiedMatches[old.ID] || !ownGuest(c.current.Player, old.Role, old.Host, old.Opponent) {
+			continue
+		}
+		for i := range matches {
+			m := &matches[i]
+			if m.sameGuestRound(old) && m.State == old.State && m.AppPaired == old.AppPaired &&
+				m.sameReports(old) && slices.Equal(m.Actions, old.Actions) {
+				m.ReviewNotice = old.ReviewNotice
+			}
+		}
+	}
+}
+
 // Both runtime.mu and mu are held, in the same order as observation startup.
 func (c *Controller) mayPollLocked(revision uint64) bool {
+	return c.pollIdleLocked(revision) && c.current != nil && c.current.Token != ""
+}
+
+func (c *Controller) pollIdleLocked(revision uint64) bool {
 	return c.ctx.Err() == nil && !c.pollPaused && !c.busy && revision == c.revision &&
-		c.current != nil && c.current.Token != "" && c.runtime.observation == nil &&
+		c.runtime.observation == nil &&
 		c.runtime.presence == nil && c.runtime.networkPair == ""
 }

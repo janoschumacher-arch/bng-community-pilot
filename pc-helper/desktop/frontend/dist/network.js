@@ -20,6 +20,33 @@
   const largerGroup=n=>Number.isInteger(n)&&n>=4&&n<=6;
   const groupNotice=n=>uiText("Experimentell · ")+n+uiText(" Spieler. Alle brauchen einen PC-Client mit dieser Gruppengröße.");
   const grouped=a=>!!(a?.trio||a?.groupSize);
+  // Only the local game knows the remaining health and surrender flags.
+  // A portal report can disagree, and must never supply or replace them.
+  function duelHealth(r,playerLabel){
+    if(!r.matchId||r.reason||grouped(r)||r.multiTeam||!r.winner||
+      !Array.isArray(r.teams)||r.teams.length!==2)return;
+    const players=[r.host,r.guest];
+    if(players.some(p=>typeof p!=="string"||!p.trim())||r.host.toLowerCase()===r.guest.toLowerCase())return;
+    const teams=players.map((_,i)=>r.teams.find(t=>t?.controller===i));
+    if(teams.some(t=>!t||typeof t.name!=="string"||!t.name.trim()||
+      !Number.isInteger(t.health)||t.health<0||t.health>2147483647||typeof t.forfeited!=="boolean"))return;
+    const points=teams.map(t=>t.forfeited?0:t.health);
+    const winner=points[0]===points[1]?-1:points[0]>points[1]?0:1;
+    if(winner<0 ? !r.draw||r.winningTeam||teams.some(t=>t.forfeited)
+      : r.draw||players[winner]!==r.winner||teams[winner].name!==r.winningTeam)return;
+    const line=node("section");
+    line.id="net-duel-health";
+    line.setAttribute("aria-label",uiText("Auf deinem PC"));
+    for(const [i,team] of teams.entries()){
+      const row=node("div",null,"net-duel-team");
+      const names=node("div");
+      names.append(node("strong",team.name),playerLabel(players[i]));
+      row.append(names,node("span",team.forfeited?uiText("Aufgabe"):team.health+uiText(" LP"),
+        i===winner?"badge badge--live":"tag"));
+      line.append(row);
+    }
+    return line;
+  }
   const seatCount=a=>a.groupSize===undefined||a.groupSize===0?3:largerGroup(a.groupSize)?a.groupSize:0;
   const groupTitle=n=>n?uiText("Frei · ")+n+uiText(" Spieler"):uiText("Freie Gruppe");
   const portrait = name => {
@@ -52,7 +79,7 @@
   function mount(root,api){
     let s={revision:-1,attempt:0,phase:"idle",lobby:{},places:{}},p={auth:{}};
     let selected=null,person="",pair="",scope="",busy=false,changingRoom=false,unread=0,configKey="",hint="";
-    let cupTarget, cupVisit=0;
+    let roomTarget, shownObservation="", cupVisit=0;
     const unavailable=uiText("Die ausgewählte Partie ist nicht mehr verfügbar.");
     const ownerChanged=uiText("Der Gastgeber ist nicht mehr eindeutig derselbe. Wähle die Partie erneut aus.");
     let groupSize=0,ambiguousGroup=null,selectedOwner=0,focusedGroup="";
@@ -413,7 +440,7 @@
     }
     // A receipt belongs to the inviting guest. The other PC sees only an
     // invitation and must choose it explicitly, even after a role swap.
-    let returnTicket,returnRead;
+    let returnTicket,returnRead,returnExpiry;
     const returnIdentity=m=>JSON.stringify([m.id,m.game,m.mode,m.server,m.room,m.host,m.opponent,m.role]);
     function returnSource(m){
       const scope=m&&(!m.appPaired||m.mode==="bng"&&m.role==="guest")&&seriesResultScope(m.id);
@@ -421,7 +448,7 @@
         s.result.matchGame!==m.game||s.result.matchMode!==m.mode||s.result.matchRoom!==m.room)return;
       return JSON.stringify([scope,p.auth.portal,p.auth.player,returnIdentity(m),!!m.appPaired,m.winner,m.seconds]);
     }
-    function returnAllowed(old,m){
+    function returnAllowed(old,m,showExpired=false){
       if(!m||m.id===old.id||!window.CommunityUI?.roundID(m.id)||!m.game||m.game===old.game||
         m.mode!==old.mode||m.room!==old.room||m.server!==old.server||m.tournament||
         m.appPaired&&!(m.state==="paired"&&m.mode==="bng"&&m.role==="guest")||
@@ -433,14 +460,15 @@
       if(m.state==="reserved")return !m.hostState&&!m.hostUntil&&actions.length===1&&
         actions.includes(m.role==="host"?"claim-host":"cancel");
       if(m.appPaired&&(actions.length!==2||!actions.includes("observe")||!actions.includes("cancel")))return false;
-      return window.BngClientView.canOpenNetwork(m,p.auth.player)&&
-        (!m.hostState&&!m.hostUntil||m.hostState==="waiting"&&Date.parse(m.hostUntil)>Date.now())&&
+      return window.BngClientView.hasNetworkRole(m,p.auth.player)&&window.BngClientView.hostReady(m,showExpired)&&
         actions.includes(m.role==="host"?"host-presence":"cancel");
     }
-    function showReturn(old,m,scope){
+    function showReturn(old,m,scope,format){
       const source=returnSource(old);
-      if(!source||seriesResultScope(old.id)!==scope||m.role!=="guest"||!returnAllowed(old,m))return false;
-      returnTicket={source,identity:returnIdentity(m)};
+      if(!source||seriesResultScope(old.id)!==scope||m.role!=="guest"||!returnAllowed(old,m)||![1,3].includes(format))return false;
+      // Only the initiating guest has a receipt for this format. A Home
+      // invitation on the other PC cannot prove the length of a series.
+      returnTicket={source,identity:returnIdentity(m),format};
       render();
       const card=el("return");
       if(card.hidden)return false;
@@ -456,7 +484,9 @@
       let m;
       if(returnTicket?.source===source){
         m=p.matches.find(row=>returnIdentity(row)===returnTicket.identity);
-        if(!returnAllowed(old,m)||m.role==="host"&&m.state!=="paired")return;
+        // Retain a known paired card during a gap between host renewals.
+        // A stale lease can explain the wait, never authorize the handoff.
+        if(!returnAllowed(old,m,returnTicket.app!=null)||m.role==="host"&&m.state!=="paired")return;
         // A reservation does not yet say which client will host it. After
         // pairing, a different host type needs a new review in Matches.
         if(returnTicket.app!=null&&(m.state!=="paired"||returnTicket.app!==!!m.appPaired))return;
@@ -466,13 +496,14 @@
         m=offers[0];
       }else return;
       const identity=returnIdentity(m);
-      return {source,identity,old,m,key:JSON.stringify([source,identity,m.state,m.expires,!!m.appPaired])};
+      const expired=m.hostState==="waiting"&&Date.parse(m.hostUntil)<=Date.now();
+      return {source,identity,old,m,expired,key:JSON.stringify([source,identity,m.state,m.expires,!!m.appPaired,expired])};
     }
     async function followReturn(event,key){
       const b=event.currentTarget;
       const visible=()=>!root.hidden&&!document.hidden&&!busy&&!document.querySelector("dialog[open]");
       const choice=returnChoice();
-      if(event.detail>1||!b.isConnected||returnRead||android?.reading()||p.busy||!visible()||choice?.key!==key)return;
+      if(event.detail>1||!b.isConnected||returnRead||android?.reading()||p.busy||!visible()||choice?.key!==key||choice.expired)return;
       const {old,m,source,identity}=choice;
       if(m.state==="reserved"&&m.role!=="host")return;
       const revision=p.revision,read=returnRead={key};
@@ -540,20 +571,36 @@
         if(claimed?.state!=="paired"||!returnSource(resultMatch(s.result)))returnRead=null;
       }
       if(!choice||choice.source!==returnTicket?.source)returnTicket=null;
+      clearTimeout(returnExpiry);
       card.hidden=!choice;
       if(!choice){fill("return",null,()=>[]);return;}
-      const {key,m}=choice;
+      const {key,m,expired}=choice;
+      const due=Math.min(Date.parse(m.expires),!expired&&m.hostState==="waiting"?Date.parse(m.hostUntil):Infinity);
+      returnExpiry=setTimeout(renderReturn,Math.min(2147483647,Math.max(0,due-Date.now())));
       if(returnTicket&&m.state==="paired")returnTicket.app=!!m.appPaired;
-      fill("return",[key,m.appPaired],()=>{
+      const format=m.role==="guest"?returnTicket?.format:null;
+      const description="net-return-game net-return-place"+(format?" net-return-format":"");
+      fill("return",[key,m.appPaired,format],()=>{
         const line=node("div",null,"series-info"),game=node("strong",m.game);
         game.id="net-return-game";
         line.append(game,node("span",uiText(m.role==="host"?"Du bist Gastgeber":"Du bist Gast"),"tag"));
+        if(format){
+          const tag=node("span",uiText(format===3?"Best-of-3":"Einzelpartie"),"tag");
+          tag.id="net-return-format";
+          line.append(tag);
+        }
         if(m.appPaired)line.append(node("span",uiText("Android gekoppelt"),"badge badge--live"));
         const title=uiText(m.role==="guest"?"Revanche":"Einladung");
         const terms=node("small",[title,opponent(m),modes[m.mode],names[m.server],m.room].join(" · "));
         terms.id="net-return-place";
         const play=m.state==="paired";
-        const contents=[line,terms],description="net-return-game net-return-place";
+        const contents=[line,terms];
+        if(play){
+          const presence=node("small");
+          presence.id="net-return-presence";
+          contents.push(presence);
+          if(expired)return contents;
+        }
         if(!play&&m.role==="guest")contents.push(node("strong",uiText("Warte auf ")+m.host));
         else{
           const open=button(uiText(play?"Im Netzwerk öffnen":"Host übernehmen"),e=>followReturn(e,key),"btn btn--small");
@@ -564,6 +611,16 @@
         if(code)contents.push(code);
         return contents;
       });
+      // Update the time in place. Renewals must not replace the focused
+      // action or interfere with an in-flight portal refresh.
+      const presence=card.querySelector("#net-return-presence");
+      if(presence){
+        const message=window.BngClientView.hostPresence(m);
+        if(presence.textContent!==message)presence.textContent=message;
+        presence.hidden=!message;
+        const open=card.querySelector("button");
+        if(open)open.setAttribute("aria-describedby",description+(message?" net-return-presence":""));
+      }
       for(const action of card.querySelectorAll("button"))action.disabled=!!p.busy||!!returnRead;
     }
     // Listen for the first invitation even when Home has no existing matches.
@@ -584,7 +641,7 @@
       // Guests can wait for a host who has not entered the room yet. A
       // reservation is not an offer, so never infer a host from the roster.
       const room=tournamentRoom();
-      if(!Number.isSafeInteger(room?.account)||room.account<=0||!canSelectSeries()||cupTarget||
+      if(!Number.isSafeInteger(room?.account)||room.account<=0||!canSelectSeries()||roomTarget||
         selected||pair||s.offer||s.duelPeer||here().published||p.observation?.active||el("password").value||
         groupSize||el("group-size").value!=="0"||el("multi").checked||el("trio").checked)return hosts;
       const player=name=>typeof name==="string"&&/^[!-~]{1,16}$/.test(name)&&!/^\.+$/.test(name);
@@ -689,7 +746,7 @@
       const room=ownSearchRoom();
       if(hostRead&&!currentClaim(hostRead,room))hostRead=null;
       const canPair=m=>room&&m.room===room.room&&m.server===room.server&&!p.reports?.some(r=>r.matchId===m.id);
-      const layout=rows.map(m=>[inviteIdentity(m),canPair(m),m.appPaired,m.actions,m.hostState,m.hostUntil,
+      const layout=rows.map(m=>[inviteIdentity(m),canPair(m),m.appPaired,m.friendly,m.tournament,m.actions,m.hostState,m.hostUntil,
         m.winner,m.pcWinner,m.seconds,m.pcSeconds]);
       fill("invitations",[account,s.result?.matchId,s.attempt,room?.key,layout],()=>rows.map((m,index)=>{
         const key=inviteIdentity(m),guest=m.role==="guest",play=guest&&m.state==="paired";
@@ -704,6 +761,7 @@
         arrow.setAttribute("aria-hidden","true");
         const title=play?uiText("Im Netzwerk öffnen"):guest?uiText("Warte auf ")+m.host:uiText("Einladung von ")+m.opponent;
         const detail=[m.game,modes[m.mode],names[m.server],m.room];
+        if(m.friendly===true&&!m.tournament)detail.unshift(uiText("Freundschaftsspiel ohne Wertung"));
         if(play)detail.unshift(m.host);
         open.append(portrait(opponent(m)),node("strong",title),node("small",detail.join(" · ")),arrow);
         const row=node("div",null,"net-invitation");
@@ -826,8 +884,8 @@
       busy=true;hint="";
       changingRoom=["connect","disconnect","open","open-cup-room","create","leave"].includes(action);
       if(changingRoom)cupVisit++;
-      if(cupTarget&&(["open","create","leave"].includes(action)||
-          action==="disconnect"&&here().server===cupTarget.server))clearCupRoom();
+      if(roomTarget&&(["open","create","leave"].includes(action)||
+          action==="disconnect"&&here().server===roomTarget.server))clearRoomTarget();
       const q={action,attempt:s.attempt,connection:here().connection||0,roomId:here().roomId||0,...params};
       try{
         // The Community pane can be reopened while the lobby is still
@@ -856,7 +914,7 @@
     }
     function select(m){
       if(busy){hint=uiText("Eine Aktion läuft noch. Öffne die Begegnung anschließend erneut.");render();return;}
-      clearCupRoom();
+      clearRoomTarget();
       forgottenOn="";
       pair=m.id;selected=null;hint="";
       if(s.result)send("dismiss");
@@ -1011,18 +1069,19 @@
       // A portal match can be selected while another lobby is still open.
       // Resolve it again when the sign-in form returns. Never mix its room
       // with the previous server or overwrite edits on later refreshes.
-      const destination=m||cupTarget;
+      const destination=m||roomTarget;
       if(destination&&(returning||el("server").value!==destination.server)){
         el("server").value=destination.server;
-        el("name").value=p.auth.player;
+        if(!destination.preview)el("name").value=p.auth.player;
       }
       const countries=(s.countries||[]).filter(c=>c.id>0).map(c=>[c.id,globalThis.BngLocale?.country(c.id,c.name) || c.name]).sort((a,b)=>a[1].localeCompare(b[1],globalThis.BngLocale?.locale || "de"));
       options("nation",[[0,uiText("Standard")],...countries]);
       const recent=s.places?.recent||[],favorites=s.places?.favorites||[];
       const places=[...favorites,...recent.filter(x=>!favorites.some(y=>x.server===y.server&&x.room===y.room))];
       const items=[["",uiText("Raumliste anzeigen")],...places.filter(x=>x.server===el("server").value).map(x=>[x.room,(favorites.includes(x)?"★ ":uiText("Zuletzt · "))+x.room])];
-      if(destination&&!items.some(i=>i[0]===destination.room))items.push([destination.room,destination.room]);
-      options("recent",items,destination?.room);
+      if(destination&&!destination.preview&&!items.some(i=>i[0]===destination.room))items.push([destination.room,destination.room]);
+      // A Watchdog observation may be stale. Sign in to the list only.
+      options("recent",items,destination?.preview?"":destination?.room);
       // Keep the row in place after the last removal so a second click
       // cannot land on the sign-in button as the list shrinks.
       el("recent-field").hidden=items.length<2&&!forgetting&&forgottenOn!==el("server").value;
@@ -1193,7 +1252,8 @@
     }
     let listScope="",firstMatch="",offer={},selectedKey="";
     function selectGame(g){
-      if(g)clearCupRoom();
+      // Keep the route back to the draft while inspecting this live offer.
+      if(g&&(!roomTarget?.game||roomTarget.offerId!==g.id))clearRoomTarget();
       gameFilter.note.hidden=true;selected=g;hint="";resetModes();el("password").value="";
       selectedOwner=offerOwner(here(),g);
       selectedKey=offer.game?.id===g.id?offer.key:"";
@@ -1215,31 +1275,60 @@
         return [b];
       });
     }
-    // Visiting a tournament is room navigation, never a match selection.
+    // Visiting a portal room is navigation, never a match selection.
     // An intervening change of account, connection or room retires the read
     // even if the same room is visible again when the portal replies.
-    function prepareCupRoom(target){
+    function prepareRoomTarget(target){
       const visit=cupVisit;
       const ready=()=>visit===cupVisit&&canSelectSeries()&&!pair&&!selected&&!here().published&&
-        p.auth.signedIn&&!p.auth.sessionIssue&&p.auth.accountRevision===target.account&&
-        (!here().connected||here().server!==target.server||equal(here().nickname,p.auth.player));
+        !p.auth.sessionIssue&&p.auth.accountRevision===target.account&&
+        (target.preview?(!roomTarget||roomTarget.preview)&&p.auth.portal===target.portal&&!s.offer&&!s.duelPeer&&!p.observation?.active:
+          p.auth.signedIn&&(!here().connected||here().server!==target.server||equal(here().nickname,p.auth.player)));
       if(!ready())return;
       return ()=>{
         if(!ready())return false;
-        cupTarget=target;
+        roomTarget=target;
+        shownObservation="";
         hint="";
         if(!here().connected){
           el("server").value=target.server;
-          el("name").value=p.auth.player;
+          if(!target.preview)el("name").value=p.auth.player;
           forgottenOn="";
         }
         return true;
       };
     }
-    function clearCupRoom(){
-      if(!cupTarget)return;
-      if(el("recent").value===cupTarget.room)el("recent").value="";
-      cupTarget=undefined;
+    // Even clearing a field or switching back is a newer lobby choice.
+    let lobbyEdit = 0;
+    for (const field of ["server","recent","name"]) {
+      el(field).addEventListener("input", () => lobbyEdit++);
+      el(field).addEventListener("change", () => lobbyEdit++);
+    }
+    const free = window.FreePlayUI?.((server,room) => {
+      if (room !== "JaJoBeJa" || !Object.hasOwn(names,server)) return;
+      const current = roomTarget, navigation = api.navigation?.(), edit = lobbyEdit;
+      const ready = () => !root.hidden && !document.hidden && !p.busy && !changingRoom &&
+        edit === lobbyEdit && navigation === api.navigation?.() && roomTarget === current && (!current || current.free) &&
+        !el("password").value && !peerReview;
+      const commit = ready() && prepareRoomTarget({
+        preview:true,free:true,account:p.auth.accountRevision,portal:p.auth.portal,server,room
+      });
+      if (!commit) return;
+      return nickname => {
+        if (!ready() || !commit()) return false;
+        if (!here().connected && !el("name").value && nickname) el("name").value=nickname;
+        document.getElementById("free-play").open=false;
+        render();
+        focusRoomTarget();
+        el("cup-target").scrollIntoView({block:"nearest"});
+        return true;
+      };
+    }, () => JSON.stringify([cupVisit,api.navigation?.(),lobbyEdit]));
+    function clearRoomTarget(){
+      if(!roomTarget)return;
+      if(el("recent").value===roomTarget.room)el("recent").value="";
+      roomTarget=undefined;
+      shownObservation="";
       cupVisit++;
     }
     function uniqueOpenRoom(v,name){
@@ -1248,43 +1337,91 @@
       if(found.length===1&&room.name===name&&!room.protected&&!room.unknownAccess&&
         Number.isSafeInteger(room.id)&&room.id>0&&v.rooms.filter(r=>r.id===room.id).length===1)return room;
     }
-    function cupRoomEntry(v){
-      if(!cupTarget||!v.connected||v.connecting||v.reconnecting||v.server!==cupTarget.server||
-        !equal(v.nickname,p.auth.player)||!Number.isSafeInteger(v.connection)||v.connection<=0)return;
-      return uniqueOpenRoom(v,cupTarget.room);
+    function targetRoomEntry(v){
+      if(!roomTarget||!v.connected||v.connecting||v.reconnecting||v.server!==roomTarget.server||
+        (!roomTarget.preview&&!equal(v.nickname,p.auth.player))||!Number.isSafeInteger(v.connection)||v.connection<=0)return;
+      return uniqueOpenRoom(v,roomTarget.room);
     }
-    function renderCupRoom(v){
-      if(cupTarget&&(pair||selected||s.phase!=="idle"||s.result||s.matchId||v.published))clearCupRoom();
-      el("cup-target").hidden=!cupTarget;
-      if(!cupTarget)return;
-      const t=cupTarget,room=cupRoomEntry(v),join=el("cup-join");
+    // The public list does not identify hosts. Never narrow by the filter
+    // before checking for duplicates or reuse a name across connections.
+    function observedOffer(v,visible,target){
+      const games=v.games||[], expected=target.game;
+      const matches=games.filter(g=>equal(g.name,expected.name)),game=matches[0];
+      if(!game)return {note:uiText("Partie nicht mehr in der Liste. Aktualisiere die Lobby.")};
+      if(matches.length!==1||game.name!==expected.name||game.unknownAccess||
+        !Number.isSafeInteger(game.id)||game.id<=0||games.some(g=>g!==game&&g.id===game.id))
+        return {note:uiText("Kein eindeutiges Angebot. Prüfe die Partien im Raum.")};
+      if(game.protected!==expected.protected)
+        return {note:uiText("Der Passwortschutz der Partie hat sich geändert. Wähle die Partie erneut.")};
+      const binding=JSON.stringify([v.connection,v.roomId,game.id]);
+      if(target.binding&&target.binding!==binding)
+        return {note:uiText("Das Angebot hat gewechselt. Aktualisiere den Portalchat.")};
+      target.binding=binding;
+      target.offerId=game.id;
+      if(!visible.includes(game))return {note:uiText("Der Filter blendet das passende Angebot aus.")};
+      return {game,note:uiText("Passendes Angebot gefunden. Prüfe die Partie vor dem Beitritt.")};
+    }
+    function renderRoomTarget(v,visible=[]){
+      if(roomTarget&&(pair||(selected&&selected.id!==roomTarget.offerId)||s.phase!=="idle"||s.result||s.matchId||v.published))clearRoomTarget();
+      el("cup-target").hidden=!roomTarget;
+      if(!roomTarget)return;
+      const t=roomTarget,room=targetRoomEntry(v),join=el("cup-join");
       const inside=room&&room.id===v.roomId&&v.roomName===room.name;
-      el("cup-place").textContent=[t.name,modes[t.mode],names[t.server],t.room].join(" · ");
+      const found=inside&&t.game?observedOffer(v,visible,t):null;
+      const place=(t.preview?[uiText(t.free?"Freies Spiel":"Portalchat")]:[t.name,modes[t.mode]]).concat(names[t.server],t.room);
+      if(t.game)place.push(t.game.name);
+      el("cup-place").textContent=place.join(" · ");
+      join.textContent=t.preview?uiText("Raum betreten"):uiText("Turnierraum betreten");
+      el("cup-back").textContent=t.free?uiText("Zur Spielerliste zurück"):t.preview?uiText("Zum Portalchat"):uiText("Zum Turnier");
       el("cup-hint").textContent=v.connecting||v.reconnecting?"":
+        !v.connected&&t.preview?uiText("Verbinde dich zuerst mit der Lobby. Danach kannst du den Raum betreten."):
         !v.connected?uiText("Mit „Zur Lobby“ verbindest du dich und betrittst den Raum, falls er offen ist."):
         v.server!==t.server?uiText("Trenne zuerst die bestehende Verbindung."):
+        !room&&t.preview?uiText("Raum nicht eindeutig oder nicht zugänglich. Aktualisiere die Raumliste."):
         !room?uiText("Der Turnierraum ist nicht eindeutig oder nicht zugänglich. Aktualisiere die Raumliste."):
-        inside?uiText("Du bist im Turnierraum."):v.roomId?uiText("Beim Wechsel verlässt du deinen aktuellen Raum."):"";
+        found?found.note:inside?(t.preview?uiText("Du bist in diesem Raum."):uiText("Du bist im Turnierraum.")):v.roomId?uiText("Beim Wechsel verlässt du deinen aktuellen Raum."):"";
       join.hidden=!room||room.id===v.roomId;
       join.disabled=join.hidden||!canSelectSeries()||!!p.busy;
       el("cup-back").disabled=el("cup-clear").disabled=busy||!!p.busy;
+      return found?.game;
     }
-    function focusCupRoom(){
+    function focusRoomTarget(){
+      // Enter held over a preview must not activate connect or join.
+      if(roomTarget?.preview){
+        el("cup-place").tabIndex=-1;
+        el("cup-place").focus({preventScroll:true});
+        return;
+      }
       const next=!el("cup-join").disabled?"cup-join":!el("enter").disabled?"enter":"cup-back";
       el(next).focus({preventScroll:true});
     }
     el("cup-join").onclick=e=>{
-      const v=here(),room=cupRoomEntry(v);
+      const v=here(),room=targetRoomEntry(v);
       if(!room||root.hidden||e.detail>1||el("cup-join").disabled||room.id===v.roomId||
         !canSelectSeries()||pair||selected||v.published||p.busy)return;
       send("open-cup-room",{server:v.server,nickname:v.nickname,sourceRoomId:v.roomId||0,roomId:room.id,room:room.name});
     };
     el("cup-back").onclick=()=>{
-      if(cupTarget&&!root.hidden&&!el("cup-back").disabled&&api.backToCup(cupTarget))clearCupRoom();
+      if(!roomTarget||root.hidden||el("cup-back").disabled)return;
+      if(roomTarget.free){
+        clearRoomTarget();
+        render();
+        free.back();
+        return;
+      }
+      if(!api.backToCommunity(roomTarget))return;
+      // Leaving the suggested game must not retain a password or prevent
+      // the next preview from being opened from the same chat.
+      if(roomTarget.game&&selected&&selected.id===roomTarget.offerId){
+        selected=null;
+        el("password").value="";
+        resetModes();
+      }
+      clearRoomTarget();
     };
     el("cup-clear").onclick=()=>{
-      if(!cupTarget||root.hidden||el("cup-clear").disabled)return;
-      clearCupRoom();render();
+      if(!roomTarget||root.hidden||el("cup-clear").disabled)return;
+      clearRoomTarget();render();
     };
     function tournamentRoom(){
       // A portal tournament publishes its location. Never substitute a
@@ -1302,7 +1439,7 @@
     function ownSearchRoom(){
       const v=here(),room=tournamentRoom();
       if(!room||!Number.isSafeInteger(room.account)||room.account<=0||!canSelectSeries()||
-        s.offer||s.duelPeer||v.published||p.observation?.active||selected||pair||cupTarget||
+        s.offer||s.duelPeer||v.published||p.observation?.active||selected||pair||roomTarget||
         groupSize||el("group-size").value!=="0"||el("trio").checked||el("multi").checked||el("password").value)return;
       const self=v.players?.find(player=>player.name===v.nickname);
       if(!Number.isSafeInteger(self?.id)||self.id<=0||!portalPerson(v,self))return;
@@ -1608,7 +1745,8 @@
         }else if(idle&&!hint)hint=unavailable;
         selected=null;el("password").value="";resetModes();
       }
-      fill("games",[games,allGames.length,selected,idle,v.published,key,busy,pair,offer.key],()=>games.length?games.map(g=>{
+      const observed=renderRoomTarget(v,filtered);
+      fill("games",[games,allGames.length,selected,idle,v.published,key,busy,pair,offer.key,observed?.id],()=>games.length?games.map(g=>{
         const own=g.id===v.published?.gameId;
         const b=button("",e=>{
           if(!b.isConnected||b.disabled)return;
@@ -1618,11 +1756,27 @@
           else if(!e.detail)el("games").querySelector('[aria-pressed="true"]')?.focus();
         },"net-row");
         b.disabled=busy||!idle||own;
+        if(g===observed){
+          b.classList.add("is-observed");
+          b.setAttribute("aria-describedby","net-cup-hint");
+        }
         b.append(node("strong",g.name),node("span",own?uiText("Deine Partie"):g.protected?uiText("Passwort"):uiText("Offen"),"badge "+(g.protected?"badge--waiting":"badge--live")));
         b.setAttribute("aria-pressed",String(g.id===selected?.id));
         return b;
       }):[node("p",allGames.length?uiText("Keine Treffer."):active?uiText("Noch keine Partie. Eröffne die erste!"):uiText("Betritt einen Raum, um Partien zu sehen."))]);
-      if(first&&first!==firstMatch)el("games").scrollTop=0;
+      // Keep server ordering and keyboard focus. Scroll only the games pane
+      // when a hint first becomes visible, never on ordinary list updates.
+      const gameList=el("games");
+      if(observed&&!root.hidden&&!document.hidden){
+        if(shownObservation!==roomTarget.binding){
+          const row=gameList.querySelector(".is-observed");
+          if(row){
+            gameList.scrollTop+=row.getBoundingClientRect().top-gameList.getBoundingClientRect().top;
+            shownObservation=roomTarget.binding;
+          }
+        }
+      }else shownObservation="";
+      if(first&&first!==firstMatch)gameList.scrollTop=0;
       firstMatch=first;
       renderChat(v,active,allPlayers);
     }
@@ -1696,6 +1850,11 @@
       el("chat").querySelector("button").disabled=busy||el("message").disabled;
       el("message").placeholder=party?uiText("An alle im Raum …"):uiText("Nachricht schreiben …");
     }
+    function unavailableApp(){
+      if(!pair)return;
+      const row=p.matches?.find(m=>m.id===pair);
+      if(row?.appPaired&&row.role==="guest"&&row.state==="paired"&&!window.BngClientView.hostReady(row))return row;
+    }
     function idleForm(v){
       const available=matches().filter(m=>m.room===v.roomName&&m.server===v.server&&equal(v.nickname,p.auth.player));
       const m=available.find(x=>x.id===pair);
@@ -1753,6 +1912,7 @@
         pair&&extra?uiText("Nur freies Spiel. Für die Begegnung brauchst du ein Angebot mit einem Team je Spieler."):
         pair&&!m&&p.matches?.some(x=>x.id===pair&&x.hostState==="closed")?
           uiText("Der Gastgeber hat diese Partie beendet. Wähle für eine neue Runde die neue Begegnung."):
+        pair&&!m&&unavailableApp()?window.BngClientView.hostPresence(unavailableApp())||uiText("Hoststatus unbekannt"):
         pair&&!m?uiText("Wähle den vereinbarten Raum und verwende deinen Portalnamen. Prüfe die Begegnung im Portal."):
         m&&!host&&offer.note?offer.note:
         wrongOffer?uiText("Wähle das passende Angebot für diese Begegnung erneut aus."):
@@ -1791,12 +1951,14 @@
     const lockedGuest=a=>a?.doorClosed===true&&!a.hosting;
     let choiceKey="",slot=0;
     const chosenSlots=new Set();
+    function teamScope(key){
+      if(key===choiceKey)return;
+      choiceKey=key;chosenSlots.clear();
+      el("team").replaceChildren();el("team").renderKey=null;
+    }
     function teamOptions(a,choices){
-      const key=JSON.stringify([s.attempt,here().connection,here().roomId,s.offer?.gameId,a.hosting,a.trio,a.groupSize,a.seat]);
-      if(key!==choiceKey){
-        choiceKey=key;chosenSlots.clear();
-        el("team").replaceChildren();el("team").renderKey=null;
-      }
+      teamScope(JSON.stringify([s.attempt,here().connection,here().roomId,s.offer?.gameId,a.hosting,a.trio,
+        a.groupSize,a.seat,s.matchId,s.matchId&&s.accountRevision]));
       options("team",choices);
       slot=a.multiTeam?((a.hosting?a.hostTeams:a.guestTeams)?.length||0):0;
       if(s.matchId||grouped(a)||!a.canChoose||chosenSlots.has(slot))return;
@@ -1821,15 +1983,51 @@
         new Set(names.map(normalize)).size!==names.length||count>3&&names.length!==count)return -1;
       return i;
     }
+    function teamPreview(a){
+      const box=el("team-preview"),pick=el("team");
+      const index=Number(pick.value);
+      // Options can be filtered and ST1 can have holes. The option value
+      // is the original choice index shared with ChooseTeam, not a row.
+      const entry=a?.teamDetails?.[index],count=a?.worms;
+      const show=s.phase==="setup"&&a&&!a.starting&&!el("choose").hidden&&
+        (!grouped(a)||groupSeat(a)>=0)&&pick.value!==""&&Number.isSafeInteger(index)&&index>=0&&
+        Array.isArray(a.teamDetails)&&a.teamDetails.length===a.teams?.length&&
+        entry?.name&&entry.name===a.teams[index]&&Number.isInteger(count)&&count>=1&&
+        count<=(a.multiTeam?4:grouped(a)?1:8)&&Array.isArray(entry.worms)&&entry.worms.length===count&&
+        entry.worms.every(w=>typeof w==="string")&&(entry.speech==null||typeof entry.speech==="string");
+      box.hidden=!show;
+      if(!show){
+        fill("team-preview",null,()=>[]);
+        return;
+      }
+      fill("team-preview",[s.attempt,index,entry],()=>{
+        box.classList.toggle("is-many",count>1);
+        const title=node("strong",count===1?uiText("Wurm"):uiText("Würmer"));
+        const names=node("ol");
+        for(const [i,name] of entry.worms.entries()){
+          const value=name.trim()?name:"—";
+          const row=node("li");
+          row.setAttribute("aria-label",uiText("Wurm")+" "+(i+1)+" · "+value);
+          row.append(node("span",value));
+          names.append(row);
+        }
+        const voice=node("span",null,"net-team-voice");
+        voice.append(node("strong",uiText("Stimme")),node("span",
+          !entry.speech?.trim()||entry.speech==="Standard"?uiText("Standard"):entry.speech));
+        return [title,names,voice];
+      });
+    }
     function teamAction(){
       const a=s.setup,change=changing(a),button=el("choose-team");
       if(a?.dismissingGuest){
         el("choose").hidden=true;
+        teamPreview(null);
         el("ready").textContent=s.duelPeer?uiText("Warte, bis der Gast das Duell verlässt. Nur dieser Spieler kann wieder beitreten."):
           uiText("Warte auf das Verlassen der Partie. Reagiert der Gast nicht, nutze ‚Gast wechseln‘.");
         return;
       }
       el("choose").hidden=lockedGuest(a)||!a?.canChoose&&!change;
+      teamPreview(a);
       button.textContent=change?uiText("Team wechseln"):uiText("Wählen");
       button.disabled=busy||change&&a.teams[Number(el("team").value)]===a.hostTeam&&
         a.teams.filter(name=>name===a.hostTeam).length===1;
@@ -2050,8 +2248,9 @@
         const picked=a.mapKey||(a.maps||[]).find(x=>x===a.map||x===a.map+".lev")||(a.map==="Zufallskarte"?"Random":a.map);
         options("map",(a.maps||[]).map(x=>[x,modes[x]||x]),picked);
         mapActions();
-        options("mode",(a.profiles||[]).map(x=>[x,modes[x]||x]),a.profile);
-        for(const [id,n] of Object.entries({worms:a.worms,health:a.health,turn:a.turnSeconds,round:a.roundMinutes}))el(id).value=n;
+        const profiles=(a.profiles||[]).filter(name=>!a.defaults||profileBase(a,name));
+        options("mode",profiles.map(x=>[x,modes[x]||x]),a.profile);
+        loadProfile();
       }
       el("start").hidden=!host;el("start").disabled=busy||!canStart;
       el("cancel").disabled=busy;
@@ -2347,15 +2546,56 @@
     timesDialog.oncancel=e=>{e.preventDefault();closeTimes();};
     timesDialog.onclose=()=>{if(!timesDialog.open)closeTimes();};
     document.addEventListener("visibilitychange",()=>{if(document.hidden&&timesReview)closeTimes();});
-    let resultCupLink,resultConsent;
+    let resultCupLink,resultConsent,resultControls=new Map();
+    function clearResult(){
+      resultCupLink=resultConsent=null;
+      resultControls.clear();
+      el("result-head").profileKey="";
+      el("result-head").replaceChildren();
+      el("result-actions").replaceChildren();
+    }
+    // A confirmed portal match remains identifiable when either player
+    // leaves the room. Never look up the current occupant of their seat.
+    function resultProfileKey(){
+      const r=s.result,m=resultMatch(r);
+      if(!api.duelProfile||m?.state!=="confirmed"||!currentRound(r,m)||r.reason||
+        !window.CommunityUI?.roundID(m.id)||!Number.isSafeInteger(s.attempt)||s.attempt<1||
+        !m.room||m.room!==r.matchRoom||m.mode!==r.matchMode||m.game!==r.matchGame||
+        !Object.hasOwn(names,m.server)||m.server!==r.lobbyServer||
+        ![m.host,m.opponent].every(name=>typeof name==="string"&&/^[!-~]{1,16}$/.test(name)&&!/^\.+$/.test(name)))return "";
+      return JSON.stringify([p.auth.portal,p.auth.accountRevision,s.attempt,m.id,m.game,m.mode,m.server,m.room,
+        m.role,m.host,m.opponent,!!m.tournament,!!m.appPaired,r.teams,r.winner,r.winningTeam,r.draw,r.seconds]);
+    }
+    function resultPlayer(player,key,m){
+      const label=node("small",player);
+      if(!key)return label;
+      const name=equal(m.host,player)?m.host:m.opponent;
+      const current=()=>key===resultProfileKey();
+      const link=button(player,event=>{
+        if(event.detail>1||!link.isConnected||busy||p.busy||root.hidden||document.hidden||
+          document.querySelector("dialog[open]")||!current())return;
+        api.duelProfile(name,m.mode,current,m.id);
+      },"net-duel-link");
+      link.setAttribute("aria-label",uiText("Profil von ")+name);
+      label.replaceChildren(link);
+      return label;
+    }
     function result(r){
       const head=el("result-head"),box=el("result-actions");
       const m=resultMatch(r);
       const players=grouped(r)?r.players||[]:[r.host,r.guest];
       el("result").classList.toggle("is-group",grouped(r));
-      head.replaceChildren(node("p",players.join(uiText(" gegen "))),
-        node("h3",r.winner?(r.draw?r.winner:uiText("Sieg für ")+r.winner):uiText("Runde beendet")),
-        node("p",uiText(r.reason)||uiText("Spielzeit · ")+seconds(r.seconds)));
+      const key=resultProfileKey();
+      // A roster or chat update must not replace a focused profile link.
+      if(!key||head.profileKey!==key||!head.firstChild){
+        head.profileKey=key;
+        head.replaceChildren(node("p",players.join(uiText(" gegen "))),
+          node("h3",r.winner?(r.draw?uiText("Unentschieden"):uiText("Sieg für ")+r.winner):uiText("Runde beendet")),
+          node("p",uiText(r.reason)||uiText("Spielzeit · ")+seconds(r.seconds)));
+        const health=duelHealth(r,player=>resultPlayer(player,key,m));
+        if(health)head.append(health);
+      }
+      for(const link of head.querySelectorAll(".net-duel-link"))link.disabled=!!p.busy||busy;
       if((grouped(r)||r.multiTeam)&&r.teams?.length){
         for(const team of r.teams){
           const row=node("div",null,"net-free-team");
@@ -2375,17 +2615,36 @@
       const consentKey=check==="match"&&review?.key;
       if(!consentKey||consentKey!==resultConsent?.key)resultConsent=null;
       if(resultCupLink&&!resultCupLink.current())resultCupLink=null;
-      const keep=resultCupLink?.node||resultConsent?.node;
-      for(const child of Array.from(box.children))if(child!==keep)child.remove();
+      // Keep the actual click target in place between pointer-down and
+      // pointer-up. Rebind it to the current snapshots, and only reuse it
+      // when the round, destination and action still have the same meaning.
+      const v=here();
+      const scope=[s.attempt,r.host,r.guest,r.hosting,r.trio,r.groupSize,r.multiTeam,r.players,r.lobbyServer,
+        v.connection,v.server,v.roomId,v.roomName,v.nickname,offlineResult(v),
+        r.matchId&&[p.auth.portal,p.auth.accountRevision,s.accountRevision,r.matchId,r.matchGame,r.matchRoom,r.matchMode]];
+      const rows=[],controls=new Map();
+      function add(id,guard,label,handler,cls="btn",disabled=false){
+        const key=JSON.stringify([scope,id,guard,label,cls]);
+        const control=resultControls.get(key)||button(label,null,cls);
+        control.disabled=!!(busy||disabled);
+        control.onclick=event=>{
+          if(event.detail>1||control.disabled||control.parentNode!==box||!control.isConnected||
+            root.hidden||document.hidden||s.result!==r||busy)return;
+          handler(event);
+        };
+        controls.set(key,control);
+        rows.push(control);
+        return control;
+      }
       if(grouped(r)){
         const count=seatCount(r),mode=count===3?uiText("Drei Spieler"):count+uiText(" Spieler");
         if(canHostGroup(r)){
-          if(!r.protected)box.append(button(uiText("Gruppenrevanche hosten"),()=>{
-            if(s.result===r&&canHostGroup(r)&&!busy)send("again-group");
-          }));
-          box.append(node("p",uiText("Als Gast im Raum „")+mode+uiText("“ wählen und das neue Team bestätigen.")));
+          if(!r.protected)add("again-group",null,uiText("Gruppenrevanche hosten"),()=>{
+            if(canHostGroup(r))send("again-group");
+          });
+          rows.push(node("p",uiText("Als Gast im Raum „")+mode+uiText("“ wählen und das neue Team bestätigen.")));
         }else{
-          box.append(node("p",uiText("Für eine weitere Runde kehrt gemeinsam in den Raum zurück und eröffnet eine neue Partie")+
+          rows.push(node("p",uiText("Für eine weitere Runde kehrt gemeinsam in den Raum zurück und eröffnet eine neue Partie")+
             (count?uiText(" mit „")+mode+"“.":".")));
         }
       }else if(r.matchId){
@@ -2416,14 +2675,20 @@
         if(check==="different-times"){
           reports.append(node("strong",uiText("Bei Bestätigung zählt die Zeit des Gastgebers")+" · "+m.seconds+" s"));
         }
-        box.prepend(reports);
+        // The two streams may still refer to different rounds. An offline
+        // notice must survive even when there is no fresh report to accept.
+        if(m?.reviewNotice&&r.hosting===false&&!r.multiTeam&&p.auth.accountRevision===s.accountRevision&&
+          (!s.matchId||s.matchId===m.id)&&m.server===r.lobbyServer&&m.room===r.matchRoom&&
+          m.game===r.matchGame&&m.mode===r.matchMode){
+          const notice=api.guestNotice(m);
+          if(notice)reports.append(notice);
+        }
+        rows.push(reports);
         const compareKey=check==="different-times"&&timeKey(m,review);
         if(compareKey){
-          const compare=button(uiText("Spielzeiten vergleichen"),e=>compareTimes(e,compareKey));
+          const compare=add("compare",compareKey,uiText("Spielzeiten vergleichen"),e=>compareTimes(e,compareKey),"btn",p.busy);
           compare.setAttribute("aria-haspopup","dialog");
           compare.setAttribute("aria-controls",timesDialog.id);
-          compare.disabled=!!p.busy;
-          box.append(compare);
         }
         if(check==="match"){
           const confirm=resultConsent?.node||button(uiText("Ergebnis bestätigen"));
@@ -2433,18 +2698,17 @@
           };
           confirm.disabled=!!p.busy;
           if(consentKey)resultConsent={node:confirm,key:consentKey};
-          if(confirm.parentNode!==box)box.append(confirm);
+          rows.push(confirm);
         }
         const hostReport=m?.mode==="roper"&&m.role==="host"&&m.state==="paired";
         if(key&&!submitted){
-          const start=button(uiText("Ergebnis melden"),event=>openReport(event,r,m,key));
+          const start=add("report",key,uiText("Ergebnis melden"),event=>openReport(event,r,m,key),"btn",p.busy);
           start.setAttribute("aria-haspopup","dialog");
-          start.disabled=!!p.busy;
-          box.append(start);
         }
         const attempt=s.attempt;
         if(resultCupLink){
           resultCupLink.node.disabled=!!p.busy;
+          rows.push(resultCupLink.node);
         }else if(confirmedCup(r,m)){
           const account=p.auth.accountRevision;
           const current=()=>{
@@ -2460,30 +2724,40 @@
           });
           cup.disabled=!!p.busy;
           resultCupLink={node:cup,current};
-          box.append(cup);
+          rows.push(cup);
         }
-        box.append(
-          button(hostReport&&(m.tournament||!r.lobbyServer||r.reason)?uiText("Ergebnis melden"):uiText("Ergebnis prüfen"),
-            ()=>m&&api.match?api.match(m.id):api.show("matches"),key||check==="match"||compareKey||confirmedCup(r,m)?"btn btn--secondary":"btn"),
-          button(uiText("Aktualisieren"),()=>api.invoke("Refresh"),"btn btn--secondary"));
-        if(!returnTicket)api.rematchButtons(box,m,()=>!root.hidden&&s.phase==="idle"&&s.attempt===attempt&&
-          s.result?.matchId===r.matchId&&s.result.hosting===r.hosting&&
-          s.result.host===r.host&&s.result.guest===r.guest);
+        const card=m&&[m.id,m.game,m.mode,m.role,m.server,m.room,m.host,m.opponent,m.state,m.winner,!!m.tournament,!!m.appPaired];
+        add("details",card,hostReport&&(m.tournament||!r.lobbyServer||r.reason)?uiText("Ergebnis melden"):uiText("Ergebnis prüfen"),
+          ()=>m&&api.match?api.match(m.id):api.show("matches"),key||check==="match"||compareKey||confirmedCup(r,m)?"btn btn--secondary":"btn");
+        add("refresh",null,uiText("Aktualisieren"),()=>api.invoke("Refresh"),"btn btn--secondary");
+        if(!returnTicket){
+          const warning=api.rematchButtons(m,()=>!root.hidden&&s.phase==="idle"&&s.attempt===attempt&&
+            s.result?.matchId===r.matchId&&s.result.hosting===r.hosting&&
+            s.result.host===r.host&&s.result.guest===r.guest,
+            (id,label,cls,fn,disabled)=>add(id,card,label,fn,"btn "+cls,disabled));
+          if(warning)reports.append(warning);
+        }
       }else if(canHostDuel(r)){
-        if(!r.protected)box.append(button(uiText("Revanche hosten"),()=>{
-          if(!busy&&!root.hidden&&s.result===r&&canHostDuel(r))send("again");
-        }));
-        box.append(node("p",r.hosting?uiText("Du kannst erneut mit deinen Einstellungen hosten. Eine Zufallskarte wird neu erzeugt."):uiText("Übernimm den Host und wähle deine eigenen Regeln oder warte auf das neue Angebot im Raum.")));
+        if(!r.protected)add("again",null,uiText("Revanche hosten"),()=>{
+          if(canHostDuel(r))send("again");
+        });
+        rows.push(node("p",r.hosting?uiText("Du kannst erneut mit deinen Einstellungen hosten. Eine Zufallskarte wird neu erzeugt."):uiText("Übernimm den Host und wähle deine eigenen Regeln oder warte auf das neue Angebot im Raum.")));
       }else if(here().connected){
-        box.append(node("p",uiText("Prüfe die Spielerliste im Raum und wähle deinen Gegner erneut aus.")));
+        rows.push(node("p",uiText("Prüfe die Spielerliste im Raum und wähle deinen Gegner erneut aus.")));
       }
-      box.append(button(offlineResult(here())?uiText("Zur Anmeldung"):uiText("Zurück in den Raum"),()=>{
-        if(busy||s.result!==r)return;
+      add("back",null,offlineResult(v)?uiText("Zur Anmeldung"):uiText("Zurück in den Raum"),()=>{
         if(offlineResult(here())&&Object.hasOwn(names,resultServer(here())))el("server").value=resultServer(here());
         pair="";selected=null;
         if(grouped(r)){resetModes();el("trio").checked=seatCount(r)===3;el("password").value="";}
         send("dismiss");
-      },"btn btn--secondary"));
+      },"btn btn--secondary");
+      resultControls=controls;
+      // Remove retired controls first. Inserting changed rows around a
+      // surviving button leaves its keyboard focus and pending click intact.
+      for(const child of Array.from(box.children))if(!rows.includes(child))child.remove();
+      rows.forEach((row,i)=>{
+        if(box.children[i]!==row)box.insertBefore(row,box.children[i]||null);
+      });
       if(busy)for(const b of box.querySelectorAll("button"))b.disabled=true;
       el("again").querySelector("button").disabled=busy;
     }
@@ -2625,17 +2899,24 @@
       renderLobbyMode();
       updateReturn();
       const v=here(), idle=s.phase==="idle", online=v.connected||v.reconnecting||v.connecting||!idle||!!s.result;
+      free?.show(idle&&!s.result&&!s.matchId);
+      if(idle&&!s.result&&unavailableApp()){
+        selected=null;
+        selectedKey="";
+        el("password").value="";
+      }
       if(protectedRematch(s.result))el("again").hidden=false;
       else retireRematchForm();
       if(!idle||!s.result){
-        resultCupLink=resultConsent=null;
-        el("result-actions").replaceChildren();
+        clearResult();
       }
       const playing=s.phase==="playing"&&s.playing?.players?.length?s.playing:null;
       launchedRound(playing);
       if(!s.setup){
         focusedGroup="";
         fill("teams",null,()=>[]);
+        teamScope("");
+        teamPreview(null);
         el("confirm-state").hidden=el("consent").hidden=true;
       }
       el("badge").className="badge "+(v.connected?"badge--live":"badge--stale");
@@ -2644,7 +2925,7 @@
       if(s.localOnly)el("badge").textContent=uiText("Lokaltest · ")+el("badge").textContent;
       const returning=el("welcome").hidden;
       el("welcome").hidden=!!online;el("board").hidden=!online;
-      renderCupRoom(v);
+      if(!online)renderRoomTarget(v);
       renderOrganizer(idle);
       renderStatus(v);
       renderInvites();
@@ -2663,7 +2944,11 @@
         const match=p.matches?.find(m=>m.id===id);
         const group=grouped(s.setup)?s.setup:grouped(s.result)?s.result:null;
         const multi=s.setup?.multiTeam||s.result?.multiTeam||playing?.multiTeam;
-        el("kind").textContent=seats?groupTitle(seats):group?groupTitle(seatCount(group)):
+        // Account filtering can leave the phase without the private round.
+        // A missing match ID in that state does not imply a free game.
+        const concealed=!id&&(s.phase==="setup"&&!s.setup||s.phase==="playing"&&!s.playing);
+        el("kind").hidden=concealed;
+        el("kind").textContent=concealed?"":seats?groupTitle(seats):group?groupTitle(seatCount(group)):
           !id?(multi?uiText("Frei · 4 Teams"):uiText("Frei")):!match?uiText("Portal"):(match.tournament?uiText("Turnier"):uiText("Liga"))+" · "+(modes[match.mode]||match.mode);
         el("idle").hidden=!idle||!!s.result||!!loggingIn(v);
         el("prepare").hidden=!s.setup;
@@ -2686,19 +2971,19 @@
     }
     form("connect",()=>{
       updatePause();
-      if(!el("connect").hidden&&!el("enter").disabled)send("connect",{server:el("server").value,nickname:el("name").value.trim(),nation:Number(el("nation").value),room:el("recent").value});
+      if(!el("connect").hidden&&!el("enter").disabled)send("connect",{server:el("server").value,nickname:el("name").value.trim(),nation:Number(el("nation").value),room:roomTarget?.preview?"":el("recent").value});
     });
     el("server").onchange=()=>{
       pair="";forgottenOn="";el("recent").value="";
-      if(cupTarget){clearCupRoom();render();return;}
+      if(roomTarget){clearRoomTarget();render();return;}
       welcome();updatePause();
     };
     el("recent").onchange=()=>{
       forgottenOn="";
-      if(cupTarget){clearCupRoom();render();return;}
+      if(roomTarget){clearRoomTarget();render();return;}
       favoriteAction();
     };
-    el("name").addEventListener("input",()=>{if(cupTarget){clearCupRoom();render();}});
+    el("name").addEventListener("input",()=>{if(roomTarget&&!roomTarget.preview){clearRoomTarget();render();}});
     el("account").onclick=()=>api.show("account");
     el("matches").onclick=()=>api.show("matches");
     el("install").onclick=()=>api.show("settings");
@@ -2784,6 +3069,7 @@
     for(const action of ["host","join"])el(action).onclick=async event=>{
       if(event.detail>1||busy||duelPrompt||peerReview||root.hidden||s.phase!=="idle"||s.result||el(action).hidden||el(action).disabled)return;
       if(!validGroupChoice()||!here().connected||!here().roomId||!!selected!==(action==="join"))return;
+      if(pair&&!selectedMatch()){render();return;}
       const g=selected,password=el("password").value;
       const current=pair&&g?guestOffer(here()):null;
       if(current&&(event.detail>1||p.busy||!selectedKey||current.key!==selectedKey||offer.key!==selectedKey)){
@@ -2826,15 +3112,31 @@
       el("reroll").hidden=!random;
       el("random").hidden=random||!s.setup?.maps?.includes("Random");
     }
+    // The running profile may have custom values. Every other profile
+    // starts with the numbers from the host's private game copy.
+    function profileBase(a,name){
+      return name===a.profile?a:a.defaults?.find(r=>r.profile===name);
+    }
+    const ruleFields={worms:"worms",health:"health",turn:"turnSeconds",round:"roundMinutes"};
+    function loadProfile(){
+      const a=s.setup;
+      if(!a?.canConfigure||grouped(a))return;
+      const base=profileBase(a,el("mode").value);
+      for(const [id,key] of Object.entries(ruleFields)){
+        el(id).disabled=!base;
+        el(id).value=base?.[key]??"";
+      }
+    }
+    el("mode").onchange=loadProfile;
     el("map").onchange=mapActions;
     form("settings",async event=>{
       if(!s.setup?.canConfigure||grouped(s.setup))return;
       const settings={map:el("map").value,profile:el("mode").value};
       if(event.submitter===el("random"))settings.map="Random";
       if(event.submitter===el("reroll")&&settings.map==="Random")settings.reroll=true;
-      if(settings.profile===s.setup.profile||+el("worms").value!==s.setup.worms||+el("health").value!==s.setup.health||
-         +el("turn").value!==s.setup.turnSeconds||+el("round").value!==s.setup.roundMinutes){
-        Object.assign(settings,{worms:+el("worms").value,health:+el("health").value,turnSeconds:+el("turn").value,roundMinutes:+el("round").value});
+      if(!s.setup.profiles?.includes(settings.profile))return;
+      if(profileBase(s.setup,settings.profile)){
+        for(const [id,key] of Object.entries(ruleFields))settings[key]=el(id).valueAsNumber;
       }
       const r=await send("settings",{settings});
       if(r&&!r.error)el("options").open=false;
@@ -2854,7 +3156,10 @@
       if(document.hidden&&peerReview)closePeerReview();
       seen();
     });
-    return {select,seen,updateReturn,waitingInLobby,canSelectSeries,seriesResultScope,continueSeries,showReturn,resultReview,cardReview,prepareCupRoom,focusCupRoom,
+    function hostExpiry(){
+      if(s.phase==="idle"&&!s.result)render();
+    }
+    return {select,seen,hostExpiry,updateReturn,waitingInLobby,canSelectSeries,seriesResultScope,continueSeries,showReturn,resultReview,cardReview,prepareRoomTarget,focusRoomTarget,
       languageBusy: () => busy || s.phase !== "idle" || !!s.result || !!(here().connecting || here().reconnecting || here().connected),
       invitationTarget(){
         const v=here();
@@ -2868,7 +3173,7 @@
           p.auth.accountRevision!==snapshot.auth.accountRevision;
         if(accountChanged||snapshot.auth.sessionIssue||p.auth.portal!==snapshot.auth.portal){
           cupVisit++;
-          clearCupRoom();
+          clearRoomTarget();
         }
         if(pair&&(accountChanged||
           snapshot.matches?.some(m=>m.id===pair&&m.hostState==="closed"))){
@@ -2889,9 +3194,7 @@
           el("password").value="";
           if(s.result?.matchId||s.matchId){
             s=visibleRound(s,snapshot.auth);
-            resultCupLink=resultConsent=null;
-            el("result-head").replaceChildren();
-            el("result-actions").replaceChildren();
+            clearResult();
           }
           el("setup-message").value="";
           updateParty(s);

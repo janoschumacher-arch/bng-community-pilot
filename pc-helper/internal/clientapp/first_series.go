@@ -17,6 +17,11 @@ type firstSeriesAPI interface {
 	CreateBestOfThree(context.Context, string, portal.MatchRequest, []portal.Seek) (portal.MatchCreated, error)
 }
 
+type friendlySeriesAPI interface {
+	openSeriesAPI
+	CreateFriendly(context.Context, string, portal.MatchRequest, []portal.Seek, int) (portal.MatchCreated, error)
+}
+
 const changedInvitationAccount = "Die Anmeldung hat sich geändert. Aktualisiere die Begegnungen vor der Einladung."
 
 var errNoFirstSeries = errors.New("Dieses Portal unterstützt keine überprüfbare Best-of-3-Einladung.")
@@ -66,17 +71,22 @@ func (c *Controller) activeAccountRevision(stored session.Session, revision uint
 		!c.sessionExpired && !c.pollPaused && c.ctx.Err() == nil
 }
 
-func (c *Controller) reserveFirstSeries(stored session.Session, revision uint64, req portal.MatchRequest, seeking []portal.Seek) (portal.MatchCreated, error) {
+func (c *Controller) reserveFirstSeries(stored session.Session, revision uint64, task invitation, seeking []portal.Seek) (portal.MatchCreated, error) {
 	unsent := func(err error) (portal.MatchCreated, error) {
 		return portal.MatchCreated{}, errors.Join(portal.ErrFirstSeriesNotSent, err)
 	}
-	api, supported := c.portal.(firstSeriesAPI)
-	if !supported {
+	regular, _ := c.portal.(firstSeriesAPI)
+	friendly, _ := c.portal.(friendlySeriesAPI)
+	var api openSeriesAPI = regular
+	if task.Friendly {
+		api = friendly
+	}
+	if api == nil {
 		return unsent(errNoFirstSeries)
 	}
 	ctx, cancel := context.WithTimeout(c.ctx, 20*time.Second)
 	defer cancel()
-	list, err := api.OpenRoundSeries(ctx, stored.Token, req.Mode)
+	list, err := api.OpenRoundSeries(ctx, stored.Token, task.Request.Mode)
 	if err != nil {
 		return unsent(err)
 	}
@@ -86,15 +96,24 @@ func (c *Controller) reserveFirstSeries(stored session.Session, revision uint64,
 	if !c.activeAccountRevision(stored, revision) {
 		return unsent(portal.ErrProtocol)
 	}
-	return api.CreateBestOfThree(ctx, stored.Token, req, seeking)
+	if task.Friendly {
+		return friendly.CreateFriendly(ctx, stored.Token, task.Request, seeking, task.BestOf)
+	}
+	return regular.CreateBestOfThree(ctx, stored.Token, task.Request, seeking)
 }
 
-func firstSeriesError(err error) string {
+func firstSeriesError(err error, friendly bool) string {
 	var api *portal.APIError
 	switch {
 	case errors.Is(err, portal.ErrFirstSeriesUnavailable):
+		if friendly {
+			return "Das Portal hat dieses Freundschaftsspiel nicht freigegeben. Prüfe die offenen Serien."
+		}
 		return "Das Portal hat diese Paarung nicht freigegeben. Prüfe offene Serien, Pflichtduelle und Paarlimit."
 	case errors.Is(err, errNoFirstSeries), errors.As(err, &api) && api.Status == http.StatusNotFound:
+		if friendly {
+			return "Dieses Portal unterstützt keine überprüfbare Einladung zum Freundschaftsspiel."
+		}
 		return errNoFirstSeries.Error()
 	case errors.Is(err, portal.ErrProtocol):
 		return "Das Portal konnte Gegner oder Serienformat nicht eindeutig bestätigen. Es wurde nichts gesendet."
@@ -107,6 +126,10 @@ func firstSeriesError(err error) string {
 // a separate rematch. Only a verified first round can become a shortcut.
 // This is always a read, including after a disconnect or a restart.
 func (c *Controller) verifyFirstSeries(stored session.Session, entries []invitation, idx int, view InvitationView, created bool) Snapshot {
+	pending := "Best-of-3 noch nicht geprüft."
+	if view.Friendly {
+		pending = "Freundschaftsspiel noch nicht geprüft."
+	}
 	// If an explicit recheck fails, hide the shortcut while retaining
 	// the receipt and the duplicate guard. A stale proof must never make
 	// an unverified round appear to have the requested format.
@@ -114,10 +137,13 @@ func (c *Controller) verifyFirstSeries(stored session.Session, entries []invitat
 		entries = slices.Clone(entries)
 		entries[idx].Verified = false
 		if !c.pinInvitations(stored.Player, entries) {
-			return c.finish("Best-of-3 noch nicht geprüft.", "Die Zuordnung konnte nicht gespeichert werden. Prüfe die Begegnungen.")
+			return c.finish(pending, "Die Zuordnung konnte nicht gespeichert werden. Prüfe die Begegnungen.")
 		}
 	}
 	unresolved := func() Snapshot {
+		if view.Friendly {
+			return c.finish("Format ungeklärt.", "Das Portal hat die Einladung noch nicht als Freundschaftsspiel ohne Wertung bestätigt. Prüfe die Begegnungen. Kein erneuter Versand.")
+		}
 		return c.finish("Format ungeklärt.", "Die Einladung ist noch nicht als Best-of-3 bestätigt. Prüfe die Begegnungen. Kein erneuter Versand.")
 	}
 	api, ok := c.portal.(openSeriesAPI)
@@ -132,10 +158,14 @@ func (c *Controller) verifyFirstSeries(stored session.Session, entries []invitat
 		return c.finishExpired("Die Sitzung ist nach dem Versand abgelaufen. Prüfe die Begegnungen nach der Anmeldung.")
 	}
 	if err != nil {
-		return c.finish("Best-of-3 noch nicht geprüft.", portalError(err))
+		return c.finish(pending, portalError(err))
 	}
 	if ctx.Err() != nil || !c.activeAccountRevision(stored, revision) {
 		return unresolved()
+	}
+	kind, rated := "regular", true
+	if view.Friendly {
+		kind, rated = "friendly", false
 	}
 	verified := false
 	for _, s := range list {
@@ -143,7 +173,7 @@ func (c *Controller) verifyFirstSeries(stored session.Session, entries []invitat
 			continue
 		}
 		if verified || s.ID != view.MatchID || s.MatchID != view.MatchID || s.Mode != view.Mode ||
-			s.State != "open" || s.Kind != "regular" || s.BestOf != 3 || !s.Rated || s.Paused ||
+			s.State != "open" || s.Kind != kind || s.BestOf != view.BestOf || s.Rated != rated || s.Paused ||
 			s.GuestWins != 0 || s.HostWins != 0 || s.Draws != 0 {
 			return unresolved()
 		}
@@ -158,7 +188,17 @@ func (c *Controller) verifyFirstSeries(stored session.Session, entries []invitat
 	entries[idx].Expected = view.MatchID
 	entries[idx].Verified = true
 	if !c.pinInvitations(stored.Player, entries) {
-		return c.finish("Best-of-3 gefunden.", "Die Zuordnung konnte nicht gespeichert werden. Prüfe die Begegnungen.")
+		found := "Best-of-3 gefunden."
+		if view.Friendly {
+			found = "Freundschaftsspiel gefunden."
+		}
+		return c.finish(found, "Die Zuordnung konnte nicht gespeichert werden. Prüfe die Begegnungen.")
+	}
+	if view.Friendly {
+		if created {
+			return c.finish("Freundschaftsspiel erstellt. Übersicht aktualisiert.", "")
+		}
+		return c.finish("Passendes Freundschaftsspiel gefunden. Prüfe die Begegnung. Kein erneuter Versand.", "")
 	}
 	if created {
 		return c.finish("Best-of-3 erstellt. Übersicht aktualisiert.", "")

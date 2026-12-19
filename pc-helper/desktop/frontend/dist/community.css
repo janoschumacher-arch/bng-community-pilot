@@ -6,6 +6,84 @@
   overflow: auto;
   overflow-wrap: anywhere;
 }
+/* In the desktop tree the previous cards already draw half the gutter.
+   Join their centres on that edge and lead into the next card. */
+@media (min-width: 900px) {
+  .community .bracket:not(.bracket--long) > .round:not(:first-child) .match::before {
+    box-sizing: border-box;
+    margin-right: 0;
+    bottom: calc(25% - var(--line-thick));
+    border: 0;
+    border-left: var(--line-thick) solid var(--ink);
+    border-radius: 0;
+    background: linear-gradient(var(--ink), var(--ink)) left center / 100% var(--line-thick) no-repeat;
+  }
+}
+.community .cup-stages { align-items: center; scroll-margin-block-start: .75rem; }
+.community .cup-stage, .community .cup-back, .community .cup-feed {
+  color: var(--red-deep);
+  background: transparent;
+  border: 0;
+  min-height: 30px;
+  padding: 0;
+  font: inherit;
+  font-weight: 800;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.community .cup-stage {
+  background: var(--paper-hi);
+  padding: .3em .7rem;
+  border-radius: var(--r-tag);
+}
+.community .cup-back {
+  align-self: start;
+  justify-self: start;
+  font-size: .85rem;
+}
+.community .cup-feed, .community .cup-back, .community .cup-stage:hover {
+  text-decoration: underline .12em var(--cheese);
+  text-underline-offset: .2em;
+}
+.community .cup-feed:hover, .community .cup-back:hover { text-decoration-color: currentColor; }
+.community :is(.round__title, .cup-stages):focus,
+.community .match:focus > .match__card {
+  outline: 3px solid var(--red-deep);
+  outline-offset: 4px;
+}
+.community .match:focus { outline: 0; }
+.community .round__title { align-self: start; }
+.community .match__open > small { min-width: 0; }
+.community .cup-roster > .community-tags { margin-block-start: .25rem; }
+.cup-series-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s-3);
+  container-type: inline-size;
+  font-variant-numeric: tabular-nums;
+}
+.cup-series-detail > .actions, .cup-series-detail > .subhead { margin: 0; }
+.cup-series-detail .cup-series-back { margin-right: auto; }
+.cup-series-detail .league-strip > .tag { margin-left: auto; }
+/* In a long draw the stages wrap. Keep each stage together and remove
+   the portal's side connectors, which no longer point at a neighbour. */
+.community .bracket.bracket--long > .round .match::before,
+.community .bracket.bracket--long > .round .match::after { content: none; }
+.community .bracket--long { grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
+.community .bracket--long .round {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .2rem .6rem;
+}
+.community .bracket--long .round__title { margin-bottom: 0; justify-self: start; }
+.community .bracket--long .cup-back { grid-area: 1 / 2; }
+.community .bracket--long .round__list {
+  grid-column: 1 / -1;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
+  column-gap: 1rem;
+}
+.community .bracket--long .match__card { align-self: stretch; }
 .community .community-tabs { margin-block: 0 var(--s-3); }
 .community .community-message { font-weight: 800; margin-block: var(--s-2); }
 .community .community-message:empty { display: none; }
@@ -51,6 +129,12 @@
 .community .stat__mode { margin-bottom: var(--s-1); }
 .community .stat__elo { font-size: 2rem; }
 .community .community-history .row { align-items: center; padding-block: var(--s-1); }
+.community .community-history .row[aria-current="true"] {
+  border-inline-start: 4px solid var(--red);
+  padding-inline: var(--s-2);
+  background: var(--paper-hi);
+}
+.community .community-round-tag { white-space: nowrap; }
 .community .community-opponent {
   flex: 1 1 15rem;
   display: flex;
@@ -62,6 +146,21 @@
 .community .community-tags, .community .community-title { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: center; }
 .community .community-title img { width: 54px; height: 54px; }
 .community .subhead { margin-block: var(--s-1); }
+.community .room .community-title .subhead { margin-inline-end: auto; }
+.community .room .chat-game {
+  font: inherit; font-size: .9rem; font-weight: 800; color: var(--ink);
+  min-height: 30px; max-width: 100%; white-space: normal; overflow-wrap: anywhere;
+  cursor: pointer; gap: .5rem;
+}
+.community .chat-game:hover, .community .chat-game:focus-visible { background: var(--cheese); }
+.chat-game-search {
+  flex: none; position: relative; width: .8rem; height: .8rem; margin: 0 .25rem .2rem 0;
+  border: 2px solid var(--red-deep); border-radius: 50%;
+}
+.chat-game-search::after {
+  content: ""; position: absolute; left: 80%; top: 90%; width: .45rem; height: 2px;
+  background: var(--red-deep); transform-origin: left center; transform: rotate(45deg);
+}
 .community .fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: var(--s-2); }
 .community .match__foot .field { width: 100%; }
 .community .community-series {
@@ -81,9 +180,9 @@
 }
 .community .community-create > summary { font-weight: 800; cursor: pointer; padding-block: var(--s-2); }
 .community .community-create .actions { margin-top: var(--s-3); }
-:is(.community, #network, #series-review) .community-secret { position: fixed; margin: auto; max-width: min(30rem, 90%); max-height: 90%; overflow-wrap:anywhere; }
-:is(.community, #network, #series-review) .community-secret code { display: block; font-size: 1.12rem; margin-block: var(--s-3); user-select: all; -webkit-user-select: all; }
-:is(.community, #network, #series-review) .community-secret::backdrop { background: var(--cave-shadow); opacity: .72; }
+:is(.community, #network, #series-review, #open-series-review) .community-secret { position: fixed; margin: auto; max-width: min(30rem, 90%); max-height: 90%; overflow-wrap:anywhere; }
+:is(.community, #network, #series-review, #open-series-review) .community-secret code { display: block; font-size: 1.12rem; margin-block: var(--s-3); user-select: all; -webkit-user-select: all; }
+:is(.community, #network, #series-review, #open-series-review) .community-secret::backdrop { background: var(--cave-shadow); opacity: .72; }
 .community .chat__log { max-height: 11rem; margin-block: var(--s-2); }
 .community[aria-busy="true"] button { cursor: wait; }
 /* The portal's two record columns fit inside the desktop league pane. */
